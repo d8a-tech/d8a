@@ -213,7 +213,7 @@ func TestAnnotationsWithoutAnOpenSessionLeaveNothingBehind(t *testing.T) {
 	assert.Equal(t, []string{"a1 | "}, summary(closed))
 	// Cleanup runs right after the close; wait for it rather than racing it.
 	require.Eventually(t, func() bool {
-		return p.countKeys("annotations") == 0 && p.countKeys("closeClaims") == 0 &&
+		return p.countKeys("annotations.v2") == 0 && p.countKeys("closeClaims") == 0 &&
 			p.countKeys("identifiers") == identifiersBefore
 	}, 5*time.Second, 5*time.Millisecond, "annotation state and identifiers are gone after the close")
 }
@@ -274,5 +274,5 @@ func TestAnAnnotationArrivingWhileItsSessionIsBeingClosedIsNotAttached(t *testin
 	// then: the close has exactly what was attached before the claim; nothing is stranded
 	closed := p.closeUpTo(200, 1)
 	assert.Equal(t, []string{"a1 | early-note"}, summary(closed))
-	require.Eventually(t, func() bool { return p.countKeys("annotations") == 0 }, 5*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return p.countKeys("annotations.v2") == 0 }, 5*time.Second, 5*time.Millisecond)
 }

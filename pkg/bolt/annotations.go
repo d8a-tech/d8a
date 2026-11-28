@@ -11,8 +11,15 @@ import (
 )
 
 const (
-	annotationsBucket = "annotations"
-	closeClaimsBucket = "closeClaims"
+	// annotationsBucket holds, per proto-session, hit ID -> encoded annotation hit. Keying by ID
+	// keeps keys small (Bolt caps keys at 32 KiB) and makes retries idempotent whatever the
+	// encoder's byte order.
+	annotationsBucket = "annotations.v2"
+	// legacyAnnotationsBucket used the encoded hit as the key; it is dropped on open (annotations
+	// only enrich sessions, so in-flight legacy ones may be lost).
+	legacyAnnotationsBucket = "annotations"
+	closeClaimsBucket       = "closeClaims"
+	maxAnnotationIDBytes    = 128
 )
 
 var _ protosessions.AnnotationBackend = (*boltBatchedIOBackend)(nil)
@@ -22,6 +29,11 @@ func (b *boltBatchedIOBackend) annotationsKey(clientID hits.ClientID) []byte {
 }
 
 func ensureAnnotationBuckets(tx *bolt.Tx) error {
+	if tx.Bucket([]byte(legacyAnnotationsBucket)) != nil {
+		if err := tx.DeleteBucket([]byte(legacyAnnotationsBucket)); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.CreateBucketIfNotExists([]byte(annotationsBucket)); err != nil {
 		return err
 	}
@@ -124,26 +136,29 @@ func (b *boltBatchedIOBackend) attach(
 		return attached, err
 	}
 	count, size := 0, 0
-	if err := stored.ForEach(func(k, _ []byte) error {
+	if err := stored.ForEach(func(_, v []byte) error {
 		count++
-		size += len(k)
+		size += len(v)
 		return nil
 	}); err != nil {
 		return attached, err
 	}
 	for j, annotation := range encoded {
-		if closingBucket <= request.EventBuckets[j] {
+		id := request.Annotations[j].ID
+		// Not attachable, whatever is retried: no or oversized ID, or past the session deadline.
+		if id == "" || len(id) > maxAnnotationIDBytes || closingBucket <= request.EventBuckets[j] {
 			continue
 		}
-		if stored.Get(annotation) != nil {
+		if stored.Get([]byte(id)) != nil {
 			attached[j] = true // the same annotation, e.g. from a retried task
 			continue
 		}
+		// Over the limits (including a single annotation larger than the byte budget): dropped.
 		if count >= protosessions.MaxAnnotationsPerProtoSession ||
 			size+len(annotation) > protosessions.MaxAnnotationBytesPerProtoSession {
 			continue
 		}
-		if err := stored.Put(annotation, []byte{1}); err != nil {
+		if err := stored.Put([]byte(id), annotation); err != nil {
 			return attached, err
 		}
 		count++
@@ -175,7 +190,7 @@ func (b *boltBatchedIOBackend) ClaimForClose(
 			if stored == nil {
 				continue
 			}
-			payload, err := b.copyEncodedHitsFromBucket(stored)
+			payload, err := copyValues(stored)
 			if err != nil {
 				responses[i] = &protosessions.ClaimForCloseResponse{Err: err}
 				continue
@@ -211,4 +226,16 @@ func (b *boltBatchedIOBackend) removeAnnotationState(tx *bolt.Tx, sessionID hits
 		}
 	}
 	return tx.Bucket([]byte(closeClaimsBucket)).Delete([]byte(sessionID))
+}
+
+// copyValues copies a bucket's values in key order (values are only valid within the transaction).
+func copyValues(bucket *bolt.Bucket) ([][]byte, error) {
+	var values [][]byte
+	err := bucket.ForEach(func(_, v []byte) error {
+		copied := make([]byte, len(v))
+		copy(copied, v)
+		values = append(values, copied)
+		return nil
+	})
+	return values, err
 }
