@@ -4,7 +4,7 @@ import { getBrowserContext } from "./browser_context.ts";
 import { sendWithRetries } from "../transport/send.ts";
 import { createCookieJar } from "../cookies/cookie_jar.ts";
 import { ensureClientId } from "../cookies/identity.ts";
-import { buildD8aClientCookieName } from "../cookies/d8a_cookies.ts";
+import { buildD8aClientCookieName, parseD8aClientCookie } from "../cookies/d8a_cookies.ts";
 import { fetchUach, getUachCached, uachToParams } from "./uach.ts";
 import { buildGcd, buildGcs } from "../ga4/consent_wire.ts";
 import { getOrCreateAnonCid } from "./anon_cid.ts";
@@ -87,7 +87,9 @@ export type WireParamsContext = {
  *   tracker's state and changes none of it: it takes no engagement time and sends no `_et`, does
  *   not touch the session (no activity time, no new session, no engagement flip, no cookie
  *   write), does not advance the hit counter `_s`, and does not create or refresh the client
- *   cookie. Servers decide on their own whether such hits count; this only keeps the client
+ *   cookie. Its `cid` is the explicit client_id, else (with analytics storage consent) a valid
+ *   client cookie, else the page's in-memory anonymous ID - without consent no persisted cookie
+ *   is read. Servers decide on their own whether such hits count; this only keeps the client
  *   state as if the event had not happened.
  */
 export type EnqueueEventOptions = {
@@ -462,6 +464,16 @@ export function createDispatcher({
           }
         }
 
+        // An annotation never writes the client cookie, so it must not rely on one existing: with
+        // consent it uses a valid client cookie, otherwise (and always without consent, as any
+        // cookieless hit) the page's in-memory anonymous ID. It joins an earlier session only when
+        // that was the earlier hits' cid and the session is still open.
+        const annotationClientId = annotation
+          ? (!analyticsDenied
+              ? parseD8aClientCookie(jar.get(buildD8aClientCookieName(cs.cookiePrefix)))?.cid
+              : null) || getOrCreateAnonCid({ windowRef: w, state })
+          : null;
+
         const q = buildGa4CollectQueryParams({
           propertyId: pid,
           eventName: ev.name,
@@ -469,6 +481,7 @@ export function createDispatcher({
           cookieHeader: analyticsDenied ? "" : String(w.document?.cookie || ""),
           clientId:
             resolvedClientId ||
+            annotationClientId ||
             (analyticsDenied ? getOrCreateAnonCid({ windowRef: w, state }) : null),
           userId: resolvedUserId,
           cookiePrefix: cs.cookiePrefix,

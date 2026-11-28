@@ -272,3 +272,61 @@ test("consent revoked while a sequential flush is in flight applies to the next 
   assert.equal(second.get("cid"), state.anonCid);
   assert.notEqual(first.get("cid"), state.anonCid);
 });
+
+test("an annotation after consent is granted keeps the page's anonymous cid and writes no cookie", async () => {
+  // given: a fresh page under denied consent, then the grant
+  const { w, d, state } = setup();
+  state.consent = { analytics_storage: "denied" };
+  d.enqueueEvent("page_view", {});
+  await d.flushNow();
+  state.consent = { analytics_storage: "granted" };
+
+  // when
+  d.enqueueEvent("ext_event", {}, { annotation: true });
+  await d.flushNow();
+
+  // then
+  const before = sentParams(w.fetchCalls[0]).get("cid");
+  assert.ok(before);
+  assert.equal(sentParams(w.fetchCalls[1]).get("cid"), before);
+  assert.equal(w.document.cookie, "");
+});
+
+test("an annotation under denied consent ignores a client cookie from an earlier visit", async () => {
+  // given
+  const { w, d, state } = setup();
+  w.document.cookie = "_d8a=C1.1.111.222";
+  state.consent = { analytics_storage: "denied" };
+
+  // when
+  d.enqueueEvent("ext_event", {}, { annotation: true });
+  await d.flushNow();
+
+  // then
+  const cid = sentParams(w.fetchCalls[0]).get("cid");
+  assert.equal(cid, state.anonCid);
+  assert.notEqual(cid, "111.222");
+});
+
+test("an annotation with consent uses a valid client cookie, else the anonymous cid", async () => {
+  const cases = [
+    { cookie: "_d8a=C1.1.111.222", expected: (_anon: string | null) => "111.222" },
+    { cookie: "_d8a=not-a-client-cookie", expected: (anon: string | null) => anon },
+  ];
+  for (const c of cases) {
+    // given
+    const { w, d, state } = setup();
+    w.document.cookie = c.cookie;
+    state.consent = { analytics_storage: "granted" };
+
+    // when
+    d.enqueueEvent("ext_event", {}, { annotation: true });
+    await d.flushNow();
+
+    // then: never sent without a cid
+    const cid = sentParams(w.fetchCalls[0]).get("cid");
+    assert.ok(cid, c.cookie);
+    assert.equal(cid, c.expected(state.anonCid ?? null), c.cookie);
+    assert.equal(w.document.cookie, c.cookie, "the cookie is left as it was");
+  }
+});
