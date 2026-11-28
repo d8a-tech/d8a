@@ -51,6 +51,9 @@ type Orchestrator struct {
 
 	protoSessionsHitsLogMu    sync.Mutex
 	protoSessionsHitsLogCount int64
+
+	// backendWorkers tracks the goroutines besides the timing wheel loop that use the backend.
+	backendWorkers sync.WaitGroup
 }
 
 var (
@@ -182,10 +185,22 @@ func NewOrchestrator(
 	for _, option := range options {
 		option(o)
 	}
-	go o.timingWheel.Start(ctx)
-	go o.prefillNextBuckets()
+	o.timingWheel.Start(ctx)
+	o.backendWorkers.Add(1)
+	go func() {
+		defer o.backendWorkers.Done()
+		o.prefillNextBuckets()
+	}()
 	go o.logProtoSessionsHitsEveryMinute(ctx)
 	return o
+}
+
+// Wait blocks until the orchestrator's goroutines that use the backend have exited, after its
+// context was cancelled: the timing wheel loop (including a bucket being closed) and the bucket
+// prefetcher. Call it before closing the backend's storage.
+func (o *Orchestrator) Wait() {
+	<-o.timingWheel.stopped
+	o.backendWorkers.Wait()
 }
 
 type OrchestratorOptionsFunc func(*Orchestrator)
@@ -710,7 +725,11 @@ func (o *Orchestrator) processBucket(
 	select {
 	case responses = <-o.lastFailedResponses:
 	default:
-		responses = <-o.nextBucketResponses
+		select {
+		case responses = <-o.nextBucketResponses:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	o.getProtosessionsHist.Record(ctx, time.Since(getProtosessionsStart).Seconds())
@@ -778,13 +797,20 @@ func (o *Orchestrator) recordAndWarnLag(ctx context.Context, bucketNumber int64)
 func (o *Orchestrator) triggerBucketPrefetch(bucketNumber int64) {
 	if !o.processBucketAlreadyRan {
 		o.processBucketAlreadyRan = true
-		o.nextBucketRequests <- []*GetAllProtosessionsForBucketRequest{
+		select {
+		case o.nextBucketRequests <- []*GetAllProtosessionsForBucketRequest{
 			NewGetAllProtosessionsForBucketRequest(bucketNumber),
+		}:
+		case <-o.ctx.Done():
+			return
 		}
 	}
 	go func() {
-		o.nextBucketRequests <- []*GetAllProtosessionsForBucketRequest{
+		select {
+		case o.nextBucketRequests <- []*GetAllProtosessionsForBucketRequest{
 			NewGetAllProtosessionsForBucketRequest(bucketNumber + 1),
+		}:
+		case <-o.ctx.Done():
 		}
 	}()
 }
@@ -906,7 +932,11 @@ func (o *Orchestrator) prefillNextBuckets() {
 					continue
 				}
 			}
-			o.nextBucketResponses <- responses
+			select {
+			case o.nextBucketResponses <- responses:
+			case <-o.ctx.Done():
+				return
+			}
 		}
 	}
 }

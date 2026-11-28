@@ -35,14 +35,16 @@ type pipeline struct {
 	mu        sync.Mutex
 	closed    [][]*hits.Hit
 	closeHook func()
+
+	orchestrator *protosessions.Orchestrator
+	stop         func()
+	stopOnce     sync.Once
 }
 
 func newPipeline(t *testing.T, settingsOpts ...properties.TestSettingsOption) *pipeline {
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	db, err := bbolt.Open(filepath.Join(t.TempDir(), "bolt.db"), 0o600, nil)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
 	boltBackend, err := bolt.NewBatchedProtosessionsIOBackend(db, encoding.CBOREncoder, encoding.CBORDecoder)
 	require.NoError(t, err)
 
@@ -56,7 +58,7 @@ func newPipeline(t *testing.T, settingsOpts ...properties.TestSettingsOption) *p
 		p.closed = append(p.closed, batch...)
 		return nil
 	}))
-	p.handler = protosessions.Handler(
+	p.orchestrator = protosessions.NewOrchestrator(
 		ctx,
 		protosessions.NewDeduplicatingBatchedIOBackend(boltBackend),
 		protosessions.NewGenericKVTimingWheelBackend("protosessions", storage.NewInMemoryKV()),
@@ -64,6 +66,14 @@ func newPipeline(t *testing.T, settingsOpts ...properties.TestSettingsOption) *p
 		receiver.NewTestStorage(func([]*hits.Hit) error { return nil }),
 		properties.NewTestSettingRegistry(settingsOpts...),
 	)
+	p.handler = protosessions.NewHandler(p.orchestrator)
+	p.stop = func() {
+		// Cancellation is only a signal: wait for the workers that use Bolt before closing it.
+		cancel()
+		p.orchestrator.Wait()
+		require.NoError(t, db.Close())
+	}
+	t.Cleanup(func() { p.stopOnce.Do(p.stop) })
 	return p
 }
 
@@ -275,4 +285,38 @@ func TestAnAnnotationArrivingWhileItsSessionIsBeingClosedIsNotAttached(t *testin
 	closed := p.closeUpTo(200, 1)
 	assert.Equal(t, []string{"a1 | early-note"}, summary(closed))
 	require.Eventually(t, func() bool { return p.countKeys("annotations.v2") == 0 }, 5*time.Second, 5*time.Millisecond)
+}
+
+func TestCancellingWaitsForTheBucketBeingClosed(t *testing.T) {
+	// given: the closer is blocked while closing a session
+	p := newPipeline(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	p.closeHook = func() {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+	p.send(hitAt("a", "a1", 0))
+	p.ping(200)
+	<-entered
+
+	// when: shutdown starts while the close is in progress
+	stopped := make(chan struct{})
+	go func() {
+		p.stopOnce.Do(p.stop)
+		close(stopped)
+	}()
+
+	// then: shutdown (and closing Bolt) waits for the close to finish
+	select {
+	case <-stopped:
+		t.Fatal("shutdown finished while a bucket was still being closed")
+	default:
+	}
+	close(release)
+	<-stopped
+	assert.Equal(t, []string{"a1 | "}, summary(p.closed))
 }
