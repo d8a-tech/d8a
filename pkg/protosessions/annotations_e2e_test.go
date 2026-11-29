@@ -2,6 +2,7 @@ package protosessions_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -27,14 +28,16 @@ var baseTime = time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
 
 // pipeline is the worker side of the tracker as wired in production: the orchestrator over the
 // deduplicating Bolt backend, default identifier isolation, 30 s session timeout and session
-// stamp joins. The closer records what it receives; closeHook can block it.
+// stamp joins. The closer records what it receives; closeHook can block it or fail the close.
 type pipeline struct {
-	t         *testing.T
-	db        *bbolt.DB
-	handler   func(map[string]string, *hits.HitProcessingTask) *worker.Error
-	mu        sync.Mutex
-	closed    [][]*hits.Hit
-	closeHook func()
+	t           *testing.T
+	db          *bbolt.DB
+	annotations protosessions.AnnotationBackend
+	handler     func(map[string]string, *hits.HitProcessingTask) *worker.Error
+	mu          sync.Mutex
+	closed      [][]*hits.Hit
+	closeCalls  [][][]*hits.Hit
+	closeHook   func(batch [][]*hits.Hit) error
 
 	orchestrator *protosessions.Orchestrator
 	stop         func()
@@ -48,10 +51,17 @@ func newPipeline(t *testing.T, settingsOpts ...properties.TestSettingsOption) *p
 	boltBackend, err := bolt.NewBatchedProtosessionsIOBackend(db, encoding.CBOREncoder, encoding.CBORDecoder)
 	require.NoError(t, err)
 
-	p := &pipeline{t: t, db: db}
+	annotations, ok := boltBackend.(protosessions.AnnotationBackend)
+	require.True(t, ok)
+	p := &pipeline{t: t, db: db, annotations: annotations}
 	closer := protosessions.NewTestCloser(protosessions.WithCloseHandler(func(batch [][]*hits.Hit) error {
+		p.mu.Lock()
+		p.closeCalls = append(p.closeCalls, batch)
+		p.mu.Unlock()
 		if p.closeHook != nil {
-			p.closeHook()
+			if err := p.closeHook(batch); err != nil {
+				return err
+			}
 		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -223,8 +233,7 @@ func TestAnnotationsWithoutAnOpenSessionLeaveNothingBehind(t *testing.T) {
 	assert.Equal(t, []string{"a1 | "}, summary(closed))
 	// Cleanup runs right after the close; wait for it rather than racing it.
 	require.Eventually(t, func() bool {
-		return p.countKeys("annotations.v2") == 0 && p.countKeys("closeClaims") == 0 &&
-			p.countKeys("identifiers") == identifiersBefore
+		return p.countKeys("annotations.v2") == 0 && p.countKeys("identifiers") == identifiersBefore
 	}, 5*time.Second, 5*time.Millisecond, "annotation state and identifiers are gone after the close")
 }
 
@@ -261,17 +270,18 @@ func TestAnAnnotationDoesNotCrossProperties(t *testing.T) {
 	assert.Equal(t, []string{"a1 | "}, summary(p.closeUpTo(200, 1)))
 }
 
-func TestAnAnnotationArrivingWhileItsSessionIsBeingClosedIsNotAttached(t *testing.T) {
-	// given: the closer blocks while closing a's session (already claimed)
+func TestALateAnnotationDuringCloseIsNotIncluded(t *testing.T) {
+	// given: the closer blocks while closing a's session
 	p := newPipeline(t)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
-	p.closeHook = func() {
+	p.closeHook = func([][]*hits.Hit) error {
 		once.Do(func() {
 			close(entered)
 			<-release
 		})
+		return nil
 	}
 	p.send(hitAt("a", "a1", 0), annotationAt("a", "early-note", 1))
 	p.ping(200)
@@ -281,10 +291,50 @@ func TestAnAnnotationArrivingWhileItsSessionIsBeingClosedIsNotAttached(t *testin
 	p.send(annotationAt("a", "late-note", 2))
 	close(release)
 
-	// then: the close has exactly what was attached before the claim; nothing is stranded
+	// then: the close has exactly the closing snapshot, once; nothing is stranded
 	closed := p.closeUpTo(200, 1)
 	assert.Equal(t, []string{"a1 | early-note"}, summary(closed))
 	require.Eventually(t, func() bool { return p.countKeys("annotations.v2") == 0 }, 5*time.Second, 5*time.Millisecond)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	assert.Len(t, p.closeCalls, 1)
+}
+
+func TestARetriedCloseReusesTheClosingSnapshot(t *testing.T) {
+	// given: the first close fails after an eligible annotation was attached behind the snapshot
+	p := newPipeline(t)
+	var late []bool
+	var once sync.Once
+	p.closeHook = func(batch [][]*hits.Hit) error {
+		failed := false
+		once.Do(func() {
+			responses := p.annotations.AttachAnnotations(context.Background(), []*protosessions.AttachAnnotationsRequest{{
+				ProtoSessionID: protosessions.GetIsolatedClientID(batch[0][0]),
+				Annotations:    []*hits.Hit{annotationAt("a", "late-note", 2)},
+				EventBuckets:   []int64{0},
+				NowBucket:      0,
+			}})
+			late = responses[0].Attached
+			failed = true
+		})
+		if failed {
+			return errors.New("transient close failure")
+		}
+		return nil
+	}
+	p.send(hitAt("a", "a1", 0), annotationAt("a", "early-note", 1))
+
+	// when
+	closed := p.closeUpTo(200, 1)
+
+	// then: the retry closes the same batch, without re-reading annotations; nothing is left
+	assert.Equal(t, []bool{true}, late, "the late annotation was stored")
+	assert.Equal(t, []string{"a1 | early-note"}, summary(closed))
+	require.Eventually(t, func() bool { return p.countKeys("annotations.v2") == 0 }, 5*time.Second, 5*time.Millisecond)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Len(t, p.closeCalls, 2)
+	assert.Equal(t, summary(p.closeCalls[0]), summary(p.closeCalls[1]))
 }
 
 func TestCancellingWaitsForTheBucketBeingClosed(t *testing.T) {
@@ -293,11 +343,12 @@ func TestCancellingWaitsForTheBucketBeingClosed(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
-	p.closeHook = func() {
+	p.closeHook = func([][]*hits.Hit) error {
 		once.Do(func() {
 			close(entered)
 			<-release
 		})
+		return nil
 	}
 	p.send(hitAt("a", "a1", 0))
 	p.ping(200)

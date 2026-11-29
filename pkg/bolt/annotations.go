@@ -18,8 +18,9 @@ const (
 	// legacyAnnotationsBucket used the encoded hit as the key; it is dropped on open (annotations
 	// only enrich sessions, so in-flight legacy ones may be lost).
 	legacyAnnotationsBucket = "annotations"
-	closeClaimsBucket       = "closeClaims"
-	maxAnnotationIDBytes    = 128
+	// closeClaimsBucket held close claims, which no longer exist; it is dropped on open.
+	closeClaimsBucket    = "closeClaims"
+	maxAnnotationIDBytes = 128
 )
 
 var _ protosessions.AnnotationBackend = (*boltBatchedIOBackend)(nil)
@@ -29,15 +30,14 @@ func (b *boltBatchedIOBackend) annotationsKey(clientID hits.ClientID) []byte {
 }
 
 func ensureAnnotationBuckets(tx *bolt.Tx) error {
-	if tx.Bucket([]byte(legacyAnnotationsBucket)) != nil {
-		if err := tx.DeleteBucket([]byte(legacyAnnotationsBucket)); err != nil {
-			return err
+	for _, obsolete := range []string{legacyAnnotationsBucket, closeClaimsBucket} {
+		if tx.Bucket([]byte(obsolete)) != nil {
+			if err := tx.DeleteBucket([]byte(obsolete)); err != nil {
+				return err
+			}
 		}
 	}
-	if _, err := tx.CreateBucketIfNotExists([]byte(annotationsBucket)); err != nil {
-		return err
-	}
-	_, err := tx.CreateBucketIfNotExists([]byte(closeClaimsBucket))
+	_, err := tx.CreateBucketIfNotExists([]byte(annotationsBucket))
 	return err
 }
 
@@ -92,13 +92,12 @@ func (b *boltBatchedIOBackend) AttachAnnotations(
 			return err
 		}
 		mapBucket := tx.Bucket([]byte(sessionToBucketMapBucket))
-		claims := tx.Bucket([]byte(closeClaimsBucket))
 		annotations := tx.Bucket([]byte(annotationsBucket))
 		for i, request := range requests {
 			if responses[i] != nil {
 				continue
 			}
-			attached, err := b.attach(mapBucket, claims, annotations, request, encoded[i])
+			attached, err := b.attach(mapBucket, annotations, request, encoded[i])
 			responses[i] = &protosessions.AttachAnnotationsResponse{Attached: attached, Err: err}
 		}
 		return nil
@@ -117,14 +116,14 @@ func (b *boltBatchedIOBackend) AttachAnnotations(
 }
 
 func (b *boltBatchedIOBackend) attach(
-	mapBucket, claims, annotations *bolt.Bucket,
+	mapBucket, annotations *bolt.Bucket,
 	request *protosessions.AttachAnnotationsRequest,
 	encoded [][]byte,
 ) ([]bool, error) {
 	attached := make([]bool, len(request.Annotations))
 	sessionID := []byte(request.ProtoSessionID)
 	closing := mapBucket.Get(sessionID)
-	if closing == nil || claims.Get(sessionID) != nil {
+	if closing == nil {
 		return attached, nil
 	}
 	closingBucket := int64(binary.BigEndian.Uint64(closing)) //nolint:gosec // bucket IDs are always positive
@@ -168,64 +167,51 @@ func (b *boltBatchedIOBackend) attach(
 	return attached, nil
 }
 
-// ClaimForClose marks proto-sessions as being closed and returns their annotations.
-func (b *boltBatchedIOBackend) ClaimForClose(
-	_ context.Context,
-	requests []*protosessions.ClaimForCloseRequest,
-) []*protosessions.ClaimForCloseResponse {
-	responses := make([]*protosessions.ClaimForCloseResponse, len(requests))
-	encoded := make([][][]byte, len(requests))
-	err := b.db.Update(func(tx *bolt.Tx) error {
-		if err := ensureAnnotationBuckets(tx); err != nil {
-			return err
-		}
-		claims := tx.Bucket([]byte(closeClaimsBucket))
-		annotations := tx.Bucket([]byte(annotationsBucket))
-		for i, request := range requests {
-			if err := claims.Put([]byte(request.ProtoSessionID), []byte{1}); err != nil {
-				responses[i] = &protosessions.ClaimForCloseResponse{Err: err}
-				continue
-			}
-			stored := annotations.Bucket(b.annotationsKey(request.ProtoSessionID))
-			if stored == nil {
-				continue
-			}
-			payload, err := copyValues(stored)
-			if err != nil {
-				responses[i] = &protosessions.ClaimForCloseResponse{Err: err}
-				continue
-			}
-			encoded[i] = payload
-		}
+// copyAnnotations copies a proto-session's stored annotations, if any, into the map (values are
+// only valid within the transaction).
+func (b *boltBatchedIOBackend) copyAnnotations(
+	root *bolt.Bucket,
+	sessionID hits.ClientID,
+	into map[hits.ClientID][][]byte,
+) error {
+	stored := root.Bucket(b.annotationsKey(sessionID))
+	if stored == nil {
 		return nil
-	})
-	for i := range requests {
-		if responses[i] != nil {
-			continue
-		}
-		if err != nil {
-			responses[i] = &protosessions.ClaimForCloseResponse{Err: err}
-			continue
-		}
-		decoded, decErr := b.decodeHits(encoded[i])
-		responses[i] = &protosessions.ClaimForCloseResponse{Annotations: decoded, Err: decErr}
 	}
-	return responses
+	values, err := copyValues(stored)
+	if err != nil {
+		return err
+	}
+	into[sessionID] = values
+	return nil
 }
 
-// removeAnnotationState deletes a proto-session's annotations and close claim, with its hits.
+// decodeAnnotations decodes the annotations read in a bucket snapshot.
+func (b *boltBatchedIOBackend) decodeAnnotations(
+	encoded map[hits.ClientID][][]byte,
+) (map[hits.ClientID][]*hits.Hit, error) {
+	decoded := make(map[hits.ClientID][]*hits.Hit, len(encoded))
+	for sessionID, values := range encoded {
+		annotations, err := b.decodeHits(values)
+		if err != nil {
+			return nil, err
+		}
+		decoded[sessionID] = annotations
+	}
+	return decoded, nil
+}
+
+// removeAnnotationState deletes a proto-session's annotations, with its hits.
 func (b *boltBatchedIOBackend) removeAnnotationState(tx *bolt.Tx, sessionID hits.ClientID) error {
 	if err := ensureAnnotationBuckets(tx); err != nil {
 		return err
 	}
 	annotations := tx.Bucket([]byte(annotationsBucket))
 	key := b.annotationsKey(sessionID)
-	if annotations.Bucket(key) != nil {
-		if err := annotations.DeleteBucket(key); err != nil {
-			return err
-		}
+	if annotations.Bucket(key) == nil {
+		return nil
 	}
-	return tx.Bucket([]byte(closeClaimsBucket)).Delete([]byte(sessionID))
+	return annotations.DeleteBucket(key)
 }
 
 // copyValues copies a bucket's values in key order (values are only valid within the transaction).

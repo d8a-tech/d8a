@@ -17,8 +17,10 @@ const (
 // orchestrator drops them.
 //
 // Annotations never create a proto-session, move its closing bucket or register identifiers.
-// Attaching and claiming for close are atomic with respect to each other, so an annotation is
-// either part of the closed session or reported as not attached.
+// "Attached" means stored on an eligible proto-session. The closer gets the annotations that are
+// in the closing bucket snapshot (GetAllProtosessionsForBucketResponse.Annotations); one attached
+// after that snapshot is not included, also when the close is retried (the retry reuses the
+// snapshot), and is removed with the proto-session.
 type AnnotationBackend interface {
 	// LookupIdentifierOwners returns the client that currently owns each identifier, without
 	// registering anything (unlike GetIdentifierConflicts).
@@ -28,9 +30,6 @@ type AnnotationBackend interface {
 	) []*LookupIdentifierOwnerResponse
 	// AttachAnnotations stores annotations on open proto-sessions.
 	AttachAnnotations(ctx context.Context, requests []*AttachAnnotationsRequest) []*AttachAnnotationsResponse
-	// ClaimForClose marks proto-sessions as being closed, so no annotation attaches anymore,
-	// and returns the annotations attached so far. Repeated claims return the same annotations.
-	ClaimForClose(ctx context.Context, requests []*ClaimForCloseRequest) []*ClaimForCloseResponse
 }
 
 // LookupIdentifierOwnerResponse is the current owner of an identifier, if any.
@@ -41,7 +40,7 @@ type LookupIdentifierOwnerResponse struct {
 }
 
 // AttachAnnotationsRequest attaches annotations to a proto-session if it is still open: it
-// exists, is not claimed for close, and its closing bucket is after NowBucket (the timing
+// exists and its closing bucket is after NowBucket (the timing
 // wheel's current bucket). Each annotation is attached only if the closing bucket is also after
 // its own event bucket (EventBuckets[i], the bucket of its time): an annotation can't belong to a
 // session whose inactivity deadline passed before it happened.
@@ -56,15 +55,4 @@ type AttachAnnotationsRequest struct {
 type AttachAnnotationsResponse struct {
 	Attached []bool
 	Err      error
-}
-
-// ClaimForCloseRequest claims one proto-session for close.
-type ClaimForCloseRequest struct {
-	ProtoSessionID hits.ClientID
-}
-
-// ClaimForCloseResponse carries the annotations of a claimed proto-session.
-type ClaimForCloseResponse struct {
-	Annotations []*hits.Hit
-	Err         error
 }

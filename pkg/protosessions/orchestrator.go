@@ -755,13 +755,9 @@ func (o *Orchestrator) processBucket(
 		return err
 	}
 
-	// Claim the proto-sessions for close: from now on no annotation attaches to them, and the ones
-	// attached so far travel with their hits to the Closer.
-	protoSessionsBatch, err = o.claimAnnotationsForClose(ctx, protoSessionsBatch)
-	if err != nil {
-		o.lastFailedResponses <- responses
-		return err
-	}
+	// The annotations read in the same snapshot travel with their hits to the Closer. A retry
+	// reuses this response, so it gets the same annotations.
+	protoSessionsBatch = appendSnapshotAnnotations(protoSessionsBatch, response.Annotations)
 
 	// This is the moment proto-sessions become actual sessions. The Closer is responsible for
 	// computing session-level aggregates from hits and publishing them to the warehouse.

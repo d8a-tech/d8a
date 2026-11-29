@@ -41,31 +41,6 @@ func (d *deduplicatingAnnotationBackend) AttachAnnotations(
 	return d.annotations.AttachAnnotations(ctx, requests)
 }
 
-// ClaimForClose claims each proto-session once.
-func (d *deduplicatingAnnotationBackend) ClaimForClose(
-	ctx context.Context,
-	requests []*ClaimForCloseRequest,
-) []*ClaimForCloseResponse {
-	seen := make(map[hits.ClientID]int)
-	var dedup []*ClaimForCloseRequest
-	originalToDedup := make([]int, len(requests))
-	for i, req := range requests {
-		idx, exists := seen[req.ProtoSessionID]
-		if !exists {
-			idx = len(dedup)
-			seen[req.ProtoSessionID] = idx
-			dedup = append(dedup, req)
-		}
-		originalToDedup[i] = idx
-	}
-	dedupResponses := d.annotations.ClaimForClose(ctx, dedup)
-	responses := make([]*ClaimForCloseResponse, len(requests))
-	for i := range requests {
-		responses[i] = dedupResponses[originalToDedup[i]]
-	}
-	return responses
-}
-
 func (d *deduplicatingBatchedIOBackend) GetIdentifierConflicts(
 	ctx context.Context,
 	requests []*IdentifierConflictRequest,

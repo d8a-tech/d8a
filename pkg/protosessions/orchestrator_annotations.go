@@ -183,37 +183,21 @@ func (o *Orchestrator) buildAttachRequests(resolved []*hits.Hit) []*AttachAnnota
 	return requests
 }
 
-// claimAnnotationsForClose claims the proto-sessions about to be closed and appends their
-// annotations after their hits. Claiming blocks further attaches, so every accepted annotation is
-// part of the close; claiming again on retry returns the same annotations.
-func (o *Orchestrator) claimAnnotationsForClose(ctx context.Context, batch [][]*hits.Hit) ([][]*hits.Hit, error) {
-	backend, ok := o.backend.(AnnotationBackend)
-	if !ok || len(batch) == 0 {
-		return batch, nil
+// appendSnapshotAnnotations appends to each proto-session (sorted ordinary hits) its annotations
+// from the closing bucket snapshot, in deterministic order. It returns new slices.
+func appendSnapshotAnnotations(batch [][]*hits.Hit, snapshot map[hits.ClientID][]*hits.Hit) [][]*hits.Hit {
+	if len(snapshot) == 0 {
+		return batch
 	}
-	requests := make([]*ClaimForCloseRequest, len(batch))
-	for i, protoSession := range batch {
-		requests[i] = &ClaimForCloseRequest{ProtoSessionID: GetIsolatedClientID(protoSession[0])}
-	}
-	responses := backend.ClaimForClose(ctx, requests)
 	withAnnotations := make([][]*hits.Hit, len(batch))
-	for i, response := range responses {
-		if response.Err != nil {
-			return nil, response.Err
-		}
-		withAnnotations[i] = batch[i]
-		if len(response.Annotations) == 0 {
+	for i, protoSession := range batch {
+		withAnnotations[i] = protoSession
+		_, annotations := partitionAnnotations(snapshot[GetIsolatedClientID(protoSession[0])])
+		if len(annotations) == 0 {
 			continue
 		}
-		annotations := make([]*hits.Hit, 0, len(response.Annotations))
-		for _, annotation := range response.Annotations {
-			if hits.IsAnnotation(annotation) {
-				annotations = append(annotations, annotation)
-			}
-		}
-		_, sorted := partitionAnnotations(annotations)
-		combined := make([]*hits.Hit, 0, len(batch[i])+len(sorted))
-		withAnnotations[i] = append(append(combined, batch[i]...), sorted...)
+		combined := make([]*hits.Hit, 0, len(protoSession)+len(annotations))
+		withAnnotations[i] = append(append(combined, protoSession...), annotations...)
 	}
-	return withAnnotations, nil
+	return withAnnotations
 }

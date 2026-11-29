@@ -376,6 +376,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 ) []*protosessions.GetAllProtosessionsForBucketResponse {
 	responses := make([]*protosessions.GetAllProtosessionsForBucketResponse, len(requests))
 	encodedResponses := make([][][][]byte, len(requests))
+	encodedAnnotations := make([]map[hits.ClientID][][]byte, len(requests))
 	// Take a snapshot of the map under read lock
 	b.sessionToBucketMu.RLock()
 	cacheSnapshot := make(map[hits.ClientID]int64, len(b.lastBucketsForSessionIDCache))
@@ -386,6 +387,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 	err := b.db.View(func(tx *bolt.Tx) error {
 		bucketsBucket := tx.Bucket([]byte(timingWheelBucketsBucket))
 		sessionsBucket := tx.Bucket([]byte(protoSessionsBucket))
+		annotationsRoot := tx.Bucket([]byte(annotationsBucket))
 		for i, request := range requests {
 			bucketKey := b.bucketKey(request.BucketID)
 			keyBucket := bucketsBucket.Bucket(bucketKey)
@@ -394,6 +396,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 				continue
 			}
 			var protoSessions [][][]byte
+			encodedAnnotations[i] = make(map[hits.ClientID][][]byte)
 			err := keyBucket.ForEach(func(clientID, _ []byte) error {
 				sessionID := hits.ClientID(clientID)
 				// Filter: only process if this bucket is the session's latest bucket
@@ -411,7 +414,8 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 					return err
 				}
 				protoSessions = append(protoSessions, sessionHits)
-				return nil
+				// The session's annotations, from the same snapshot: the cutoff for its enrichment.
+				return b.copyAnnotations(annotationsRoot, sessionID, encodedAnnotations[i])
 			})
 			if err != nil {
 				responses[i] = protosessions.NewGetAllProtosessionsForBucketResponse(nil, err)
@@ -449,6 +453,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 
 		if responses[i] == nil {
 			responses[i] = protosessions.NewGetAllProtosessionsForBucketResponse(decodedProtoSessions, nil)
+			responses[i].Annotations, responses[i].Err = b.decodeAnnotations(encodedAnnotations[i])
 		}
 	}
 

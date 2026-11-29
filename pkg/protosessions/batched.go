@@ -241,7 +241,10 @@ func NewGetAllProtosessionsForBucketRequest(bucketID int64) *GetAllProtosessions
 // GetAllProtosessionsForBucketResponse represents all proto-sessions for a bucket
 type GetAllProtosessionsForBucketResponse struct {
 	ProtoSessions [][]*hits.Hit
-	Err           error
+	// Annotations per isolated proto-session ID, read in the same snapshot as ProtoSessions. They
+	// are what the closing sessions get: an annotation attached after the snapshot is not included.
+	Annotations map[hits.ClientID][]*hits.Hit
+	Err         error
 }
 
 // NewGetAllProtosessionsForBucketResponse creates a new get all protosessions for bucket response

@@ -72,10 +72,46 @@ func (f *annotationFixture) attach(id hits.ClientID, nowBucket int64, eventBucke
 	return responses[0].Attached
 }
 
-func (f *annotationFixture) claim(id hits.ClientID) []*hits.Hit {
-	responses := f.backend.ClaimForClose(context.Background(), []*protosessions.ClaimForCloseRequest{{ProtoSessionID: id}})
+// snapshot reads a closing bucket, as the orchestrator does before closing it.
+func (f *annotationFixture) snapshot(bucket int64) *protosessions.GetAllProtosessionsForBucketResponse {
+	responses := f.backend.GetAllProtosessionsForBucket(context.Background(),
+		[]*protosessions.GetAllProtosessionsForBucketRequest{protosessions.NewGetAllProtosessionsForBucketRequest(bucket)})
 	require.NoError(f.t, responses[0].Err)
-	return responses[0].Annotations
+	return responses[0]
+}
+
+// snapshotAnnotations returns the session's annotations in a snapshot of its closing bucket.
+func (f *annotationFixture) snapshotAnnotations(id hits.ClientID) []*hits.Hit {
+	f.backend.sessionToBucketMu.RLock()
+	bucket, ok := f.backend.lastBucketsForSessionIDCache[id]
+	f.backend.sessionToBucketMu.RUnlock()
+	if !ok {
+		return nil
+	}
+	return f.snapshot(bucket).Annotations[id]
+}
+
+func (f *annotationFixture) cleanup(id hits.ClientID) {
+	removed, _, _ := f.backend.Cleanup(context.Background(),
+		[]*protosessions.RemoveProtoSessionHitsRequest{protosessions.NewRemoveProtoSessionHitsRequest(id)}, nil, nil)
+	require.NoError(f.t, removed[0].Err)
+}
+
+// writes counts the pages written by committed write transactions.
+func (f *annotationFixture) writes() int64 {
+	stats := f.db.Stats()
+	return stats.TxStats.GetWrite()
+}
+
+func (f *annotationFixture) countKeys(bucket string) int {
+	count := 0
+	require.NoError(f.t, f.db.View(func(tx *bolt.Tx) error {
+		if b := tx.Bucket([]byte(bucket)); b != nil {
+			count = b.Stats().KeyN
+		}
+		return nil
+	}))
+	return count
 }
 
 func annotation(id string) *hits.Hit {
@@ -103,7 +139,7 @@ func TestAttachAnnotationsToOpenSession(t *testing.T) {
 
 	// then
 	assert.Equal(t, []bool{true, true}, attached)
-	assert.ElementsMatch(t, []string{"a1", "a2"}, ids(f.claim(sessionID)))
+	assert.ElementsMatch(t, []string{"a1", "a2"}, ids(f.snapshotAnnotations(sessionID)))
 }
 
 func TestAttachAnnotationsRefusesSessionsThatAreNotOpen(t *testing.T) {
@@ -120,15 +156,6 @@ func TestAttachAnnotationsRefusesSessionsThatAreNotOpen(t *testing.T) {
 			session:   sessionID,
 			nowBucket: 10,
 		},
-		{
-			name: "claimed for close",
-			prepare: func(f *annotationFixture) {
-				f.openSession(sessionID, 10)
-				f.claim(sessionID)
-			},
-			session:   sessionID,
-			nowBucket: 5,
-		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,7 +168,7 @@ func TestAttachAnnotationsRefusesSessionsThatAreNotOpen(t *testing.T) {
 
 			// then
 			assert.Equal(t, []bool{false}, attached)
-			assert.Empty(t, f.claim(tc.session))
+			assert.Empty(t, f.snapshotAnnotations(tc.session))
 		})
 	}
 }
@@ -156,7 +183,7 @@ func TestAttachAnnotationsRefusesAnnotationsAfterTheSessionDeadline(t *testing.T
 
 	// then
 	assert.Equal(t, []bool{true, false}, attached)
-	assert.Equal(t, []string{"in-time"}, ids(f.claim(sessionID)))
+	assert.Equal(t, []string{"in-time"}, ids(f.snapshotAnnotations(sessionID)))
 }
 
 func TestAttachAnnotationsDoesNotMoveTheSessionDeadline(t *testing.T) {
@@ -201,7 +228,7 @@ func TestAttachAnnotationsIsIdempotentAndBounded(t *testing.T) {
 		}
 	}
 	assert.Equal(t, protosessions.MaxAnnotationsPerProtoSession-1, accepted)
-	assert.Len(t, f.claim(sessionID), protosessions.MaxAnnotationsPerProtoSession)
+	assert.Len(t, f.snapshotAnnotations(sessionID), protosessions.MaxAnnotationsPerProtoSession)
 }
 
 func TestAttachAnnotationsRespectsTheByteLimit(t *testing.T) {
@@ -218,39 +245,106 @@ func TestAttachAnnotationsRespectsTheByteLimit(t *testing.T) {
 	assert.Equal(t, []bool{false, true}, attached)
 }
 
-func TestClaimForCloseIsIdempotentAndSurvivesRestart(t *testing.T) {
+func TestTheSnapshotIncludesAnnotationsAttachedBeforeIt(t *testing.T) {
 	// given
 	f := newAnnotationFixture(t)
 	f.openSession(sessionID, 10)
 	f.attach(sessionID, 5, []int64{6}, annotation("a1"))
-	first := f.claim(sessionID)
+
+	// when
+	snapshot := f.snapshot(10)
+
+	// then: ordinary hits unchanged, annotations alongside
+	require.Len(t, snapshot.ProtoSessions, 1)
+	assert.Equal(t, []string{"ordinary-session-1"}, ids(snapshot.ProtoSessions[0]))
+	assert.Equal(t, []string{"a1"}, ids(snapshot.Annotations[sessionID]))
+}
+
+func TestAnAnnotationAttachedAfterTheSnapshotIsNotInItAndIsCleanedUp(t *testing.T) {
+	// given: the closing snapshot is taken first
+	f := newAnnotationFixture(t)
+	f.openSession(sessionID, 10)
+	snapshot := f.snapshot(10)
+
+	// when: an otherwise eligible attachment finishes afterwards, then the session is closed
+	attached := f.attach(sessionID, 5, []int64{6}, annotation("late"))
+	f.cleanup(sessionID)
+
+	// then: stored, but not part of the snapshot the close uses; nothing is left behind
+	assert.Equal(t, []bool{true}, attached)
+	assert.Empty(t, snapshot.Annotations)
+	assert.Equal(t, 0, f.countKeys(annotationsBucket))
+}
+
+func TestReadingTheSnapshotWritesNothing(t *testing.T) {
+	testCases := []struct {
+		name        string
+		annotations []*hits.Hit
+	}{
+		{name: "with annotations", annotations: []*hits.Hit{annotation("a1")}},
+		{name: "without annotations"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// given
+			f := newAnnotationFixture(t)
+			f.openSession(sessionID, 10)
+			if len(tc.annotations) > 0 {
+				f.attach(sessionID, 5, []int64{6}, tc.annotations...)
+			}
+			writes := f.writes()
+
+			// when
+			snapshot := f.snapshot(10)
+
+			// then
+			assert.Len(t, snapshot.Annotations[sessionID], len(tc.annotations))
+			assert.Equal(t, writes, f.writes(), "no write transaction")
+		})
+	}
+}
+
+func TestReopeningDropsOldCloseClaimsAndKeepsAnnotations(t *testing.T) {
+	// given: a session with a valid annotation and a close claim, as written before claims were removed
+	f := newAnnotationFixture(t)
+	f.openSession(sessionID, 10)
+	f.attach(sessionID, 5, []int64{6}, annotation("a1"))
+	require.NoError(t, f.db.Update(func(tx *bolt.Tx) error {
+		claims, err := tx.CreateBucketIfNotExists([]byte(closeClaimsBucket))
+		if err != nil {
+			return err
+		}
+		return claims.Put([]byte(sessionID), []byte{1})
+	}))
 
 	// when
 	f.reopen()
-	second := f.claim(sessionID)
-	attachedAfterClaim := f.attach(sessionID, 5, []int64{6}, annotation("a2"))
 
-	// then
-	assert.Equal(t, ids(first), ids(second))
-	assert.Equal(t, []bool{false}, attachedAfterClaim)
+	// then: the claim is gone, the annotation is in the closing snapshot, and the session closes
+	require.NoError(t, f.db.View(func(tx *bolt.Tx) error {
+		assert.Nil(t, tx.Bucket([]byte(closeClaimsBucket)))
+		return nil
+	}))
+	snapshot := f.snapshot(10)
+	require.Len(t, snapshot.ProtoSessions, 1)
+	assert.Equal(t, []string{"a1"}, ids(snapshot.Annotations[sessionID]))
+	f.cleanup(sessionID)
+	assert.Equal(t, 0, f.countKeys(annotationsBucket))
 }
 
-func TestRemovingASessionRemovesItsAnnotationsAndClaim(t *testing.T) {
+func TestRemovingASessionRemovesItsAnnotations(t *testing.T) {
 	// given
 	f := newAnnotationFixture(t)
 	f.openSession(sessionID, 10)
 	f.attach(sessionID, 5, []int64{6}, annotation("a1"))
-	f.claim(sessionID)
 
 	// when
-	removed, _, _ := f.backend.Cleanup(context.Background(),
-		[]*protosessions.RemoveProtoSessionHitsRequest{protosessions.NewRemoveProtoSessionHitsRequest(sessionID)}, nil, nil)
-	require.NoError(t, removed[0].Err)
+	f.cleanup(sessionID)
 	f.openSession(sessionID, 20)
 
-	// then: the reopened session starts without annotations or a claim
+	// then: the reopened session starts without annotations
 	assert.Equal(t, []bool{true}, f.attach(sessionID, 15, []int64{16}, annotation("a2")))
-	assert.Equal(t, []string{"a2"}, ids(f.claim(sessionID)))
+	assert.Equal(t, []string{"a2"}, ids(f.snapshotAnnotations(sessionID)))
 }
 
 func TestLookupIdentifierOwnersIsReadOnly(t *testing.T) {
@@ -321,7 +415,7 @@ func TestAttachAnnotationsDeduplicatesRetriesWhateverTheEncoder(t *testing.T) {
 			}
 
 			// then
-			assert.Equal(t, []string{"retried"}, ids(f.claim(sessionID)))
+			assert.Equal(t, []string{"retried"}, ids(f.snapshotAnnotations(sessionID)))
 		})
 	}
 }
@@ -342,9 +436,9 @@ func TestAttachAnnotationsStoresPayloadsLargerThanABoltKey(t *testing.T) {
 
 	// then
 	assert.Equal(t, []bool{true}, attached)
-	claimed := f.claim(sessionID)
-	require.Len(t, claimed, 1)
-	assert.Equal(t, snapshot, claimed[0].Request.QueryParams.Get("_bsb"))
+	stored := f.snapshotAnnotations(sessionID)
+	require.Len(t, stored, 1)
+	assert.Equal(t, snapshot, stored[0].Request.QueryParams.Get("_bsb"))
 }
 
 func TestAttachAnnotationsDropsHitsWithoutAUsableID(t *testing.T) {
@@ -358,7 +452,7 @@ func TestAttachAnnotationsDropsHitsWithoutAUsableID(t *testing.T) {
 
 	// then
 	assert.Equal(t, []bool{false, false, true}, attached)
-	assert.Equal(t, []string{"ok"}, ids(f.claim(sessionID)))
+	assert.Equal(t, []string{"ok"}, ids(f.snapshotAnnotations(sessionID)))
 }
 
 func TestReopeningDropsLegacyAnnotationStateAndKeepsSessions(t *testing.T) {
@@ -383,12 +477,12 @@ func TestReopeningDropsLegacyAnnotationStateAndKeepsSessions(t *testing.T) {
 	// when
 	f.reopen()
 
-	// then: the legacy state is gone, and the session claims and closes normally
+	// then: the legacy state is gone, and the session closes normally
 	require.NoError(t, f.db.View(func(tx *bolt.Tx) error {
 		assert.Nil(t, tx.Bucket([]byte(legacyAnnotationsBucket)))
 		return nil
 	}))
-	assert.Empty(t, f.claim(sessionID))
+	assert.Empty(t, f.snapshotAnnotations(sessionID))
 	sessions := f.backend.GetAllProtosessionsForBucket(context.Background(),
 		[]*protosessions.GetAllProtosessionsForBucketRequest{protosessions.NewGetAllProtosessionsForBucketRequest(10)})
 	require.NoError(t, sessions[0].Err)
