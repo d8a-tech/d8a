@@ -4,7 +4,7 @@ import { getBrowserContext } from "./browser_context.ts";
 import { sendWithRetries } from "../transport/send.ts";
 import { createCookieJar } from "../cookies/cookie_jar.ts";
 import { ensureClientId } from "../cookies/identity.ts";
-import { buildD8aClientCookieName } from "../cookies/d8a_cookies.ts";
+import { buildD8aClientCookieName, parseD8aClientCookie } from "../cookies/d8a_cookies.ts";
 import { fetchUach, getUachCached, uachToParams } from "./uach.ts";
 import { buildGcd, buildGcs } from "../ga4/consent_wire.ts";
 import { getOrCreateAnonCid } from "./anon_cid.ts";
@@ -69,6 +69,70 @@ function getGlobalCustomEventParams(setParams: Record<string, unknown>) {
   return merged;
 }
 
+/** What a wire params resolver learns about the hit it is resolved for. */
+export type WireParamsContext = {
+  /**
+   * Effective `analytics_storage` is denied for this hit: the consent read when its dispatch
+   * starts, which its `gcs`, cookies and identifiers also use.
+   */
+  analyticsStorageDenied: boolean;
+};
+
+/**
+ * Options for events enqueued by tracker extensions.
+ * - `wireParams`: sent as-is (no `ep.`/`epn.` prefix), after the standard collect params. A
+ *   function is called when the event's dispatch starts, with the consent it is sent with; it
+ *   returns the params, or null to drop the event (as does throwing).
+ * - `annotation`: the event describes the visit rather than being user activity. It reads the
+ *   tracker's state and changes none of it: it takes no engagement time and sends no `_et`, does
+ *   not touch the session (no activity time, no new session, no engagement flip, no cookie
+ *   write), does not advance the hit counter `_s`, and does not create or refresh the client
+ *   cookie. Its `cid` is the explicit client_id, else (with analytics storage consent) a valid
+ *   client cookie, else the page's in-memory anonymous ID - without consent no persisted cookie
+ *   is read. Servers decide on their own whether such hits count; this only keeps the client
+ *   state as if the event had not happened.
+ *   Except on pagehide, annotations are held until the transport reports success for an
+ *   ordinary send from this dispatcher. At most 32 are held; additional annotations are dropped.
+ */
+export type EnqueueEventOptions = {
+  wireParams?: Record<string, string> | ((ctx: WireParamsContext) => Record<string, string> | null);
+  annotation?: boolean;
+};
+
+function resolveWireParams(
+  wireParams: EnqueueEventOptions["wireParams"],
+  ctx: WireParamsContext,
+): Record<string, string> | null {
+  if (typeof wireParams !== "function") return wireParams || {};
+  try {
+    return wireParams(ctx);
+  } catch {
+    return null;
+  }
+}
+
+// Hits whose query string is longer than this are sent in the POST body instead of the URL.
+const MAX_QUERY_LENGTH = 2000;
+
+// Annotations held until the first successful ordinary send; newer ones are dropped.
+const MAX_HELD_ANNOTATIONS = 32;
+
+type QueuedEvent = {
+  name: string;
+  params: Record<string, unknown>;
+  opts?: EnqueueEventOptions;
+};
+
+const isAnnotation = (ev: QueuedEvent) => ev.opts?.annotation === true;
+
+// Success as far as the transport can tell: an opaque (no-cors) or 2xx fetch response, or a
+// beacon the browser queued.
+function transportSucceeded(result: Awaited<ReturnType<typeof sendWithRetries>>) {
+  if (result.via === "beacon") return result.queued === true;
+  const status = result.status;
+  return result.ok && status != null && (status === 0 || (status >= 200 && status < 300));
+}
+
 export function createDispatcher({
   windowRef,
   getState,
@@ -79,8 +143,12 @@ export function createDispatcher({
   const w = windowRef;
   if (!w) throw new Error("createDispatcher: windowRef is required");
 
-  const queue: Array<{ name: string; params: Record<string, unknown> }> = [];
+  const queue: QueuedEvent[] = [];
   let timerId: number | null = null;
+  // Annotations wait for the first successful ordinary send, except on pagehide.
+  let ordinarySent = false;
+  let exiting = false;
+  const holding = () => !ordinarySent && !exiting;
   let lifecycleAttached = false;
   const jar = createCookieJar({ windowRef: w });
 
@@ -128,17 +196,47 @@ export function createDispatcher({
     return s.pageLoadMs;
   }
 
-  function enqueueEvent(name: string, params: Record<string, unknown>) {
-    queue.push({ name, params: params || {} });
+  function enqueueEvent(name: string, params: Record<string, unknown>, opts?: EnqueueEventOptions) {
+    const ev = { name, params: params || {}, opts };
+    if (holding() && isAnnotation(ev)) {
+      if (queue.filter(isAnnotation).length >= MAX_HELD_ANNOTATIONS) return;
+      queue.push(ev);
+      return;
+    }
+    queue.push(ev);
 
     const cfg = getPrimaryConfig();
     const maxBatchSize = Number(cfg?.max_batch_size ?? 25);
-    if (queue.length >= maxBatchSize) {
+    const sendable = holding() ? queue.filter((e) => !isAnnotation(e)).length : queue.length;
+    if (sendable >= maxBatchSize) {
       flush({ useBeacon: false });
       return;
     }
 
     ensureTimer();
+  }
+
+  // One-shot: the first successful ordinary send releases the held annotations.
+  function releaseHeldAnnotations() {
+    if (ordinarySent) return;
+    ordinarySent = true;
+    if (queue.length > 0) ensureTimer();
+  }
+
+  // The next batch. Until an ordinary send succeeded, ordinary events are taken first, in order;
+  // annotations stay queued, except on exit, where they fill the slots ordinary events left.
+  function takeBatch(max: number) {
+    if (ordinarySent) return queue.splice(0, max);
+    const batch: QueuedEvent[] = [];
+    const take = (wanted: (ev: QueuedEvent) => boolean) => {
+      for (let i = 0; i < queue.length && batch.length < max;) {
+        if (wanted(queue[i])) batch.push(...queue.splice(i, 1));
+        else i++;
+      }
+    };
+    take((ev) => !isAnnotation(ev));
+    if (exiting) take(isAnnotation);
+    return batch;
   }
 
   function ensureTimer() {
@@ -151,7 +249,16 @@ export function createDispatcher({
     }, interval);
   }
 
-  async function flush({ useBeacon }: { useBeacon: boolean }) {
+  // `concurrent`: start every request before awaiting any (used on page exit, where only
+  // requests started synchronously survive). Otherwise events go out one after another,
+  // so the collector receives them in order.
+  async function flush({
+    useBeacon,
+    concurrent = false,
+  }: {
+    useBeacon: boolean;
+    concurrent?: boolean;
+  }) {
     if (timerId != null) {
       w.clearTimeout(timerId);
       timerId = null;
@@ -162,18 +269,16 @@ export function createDispatcher({
     const primaryId = propertyIds[0] || "";
     const cfgPrimary = primaryId ? getPropertyConfig(getState, primaryId) : {};
     const maxBatchSize = Number(cfgPrimary?.max_batch_size ?? 25);
-    const batch = queue.splice(0, maxBatchSize);
+    const batch = takeBatch(maxBatchSize);
+    // Only held annotations are queued: the next ordinary event arms the timer again.
+    if (batch.length === 0) return { sent: 0 };
 
-    const consent = getEffectiveConsent(getState);
-    const consentParts = getConsentParts(getState);
     const sessionTimeoutMsRaw = cfgPrimary["session_timeout_ms"];
     const sessionTimeoutMs =
       typeof sessionTimeoutMsRaw === "number" ? sessionTimeoutMsRaw : 30 * 60 * 1000;
     const state = getState();
     const pageLoadMs = ensurePageLoadMs();
 
-    const analyticsStorage = String(consent?.analytics_storage || "").toLowerCase();
-    const analyticsDenied = analyticsStorage === "denied";
     const setParams = state?.set && typeof state.set === "object" ? state.set : {};
     const globalCustomEventParams = getGlobalCustomEventParams(setParams);
     const https = isHttps();
@@ -189,8 +294,6 @@ export function createDispatcher({
     logger.log("[d8a] flush", {
       href: String(w?.location?.href || ""),
       propertyIds,
-      analyticsStorage: analyticsStorage || "(unset)",
-      analyticsDenied,
       cookieHeader: String(w?.document?.cookie || ""),
     });
 
@@ -205,11 +308,32 @@ export function createDispatcher({
     }
 
     let sent = 0;
+    const pending: Array<Promise<unknown>> = [];
     for (const ev of batch) {
       const rawParams = isRecord(ev.params) ? ev.params : {};
       const sendTo = normalizeSendTo(rawParams["send_to"]);
       const destinations = sendTo ? sendTo : propertyIds;
       if (!destinations || destinations.length === 0) continue;
+
+      // One consent snapshot per event, read when its dispatch starts: it drives the extension
+      // payload, cookies and identifiers, and gcs/gcd alike. In a sequential flush the next
+      // event reads it again after this one's requests finished, so consent changed meanwhile
+      // applies to every request not started yet.
+      const consent = getEffectiveConsent(getState);
+      const consentParts = getConsentParts(getState);
+      const analyticsStorage = String(consent?.analytics_storage || "").toLowerCase();
+      const analyticsDenied = analyticsStorage === "denied";
+      logger.log("[d8a] dispatch", {
+        event: ev.name,
+        analyticsStorage: analyticsStorage || "(unset)",
+      });
+
+      // Extension params are resolved with that consent; null drops the event before it takes
+      // engagement time or a hit number.
+      const wireParams = resolveWireParams(ev.opts?.wireParams, {
+        analyticsStorageDenied: analyticsDenied,
+      });
+      if (wireParams === null) continue;
 
       // Merge global set() custom params into each event; event payload wins.
       // This mirrors gtag semantics for custom params without changing
@@ -218,14 +342,18 @@ export function createDispatcher({
       // Remove routing metadata from params so it doesn't end up in `ep.*`.
       delete eventParams["send_to"];
 
+      // Annotation events read the tracker's state without changing it (see EnqueueEventOptions).
+      const annotation = ev.opts?.annotation === true;
+
       // Engagement time `_et`: active+visible+focused time since last reset.
       // We compute this once per event and reuse it:
       // - send as `_et`
       // - accumulate to flip session engagement (`seg`) after N seconds
-      const engagementTimeMs = engagementTimer.getAndReset();
+      // An annotation leaves the time for the next ordinary event and sends no `_et`.
+      const engagementTimeMs = annotation ? null : engagementTimer.getAndReset();
 
       // Shared session update (one per event) to keep per-property cookies identical.
-      if (!analyticsDenied && state) {
+      if (!annotation && !analyticsDenied && state) {
         updateAndWriteSharedSession({
           state,
           destinations,
@@ -233,16 +361,25 @@ export function createDispatcher({
           getPropertyConfig: (pid: string) => getPropertyConfig(getState, pid),
           resolveCookieSettings: resolveCookiesFor,
           sessionTimeoutMs,
-          engagementTimeMs,
+          engagementTimeMs: engagementTimeMs ?? 0,
           engagedThresholdMs,
           nowMs: Date.now(),
           log: logger.enabled ? logger.log : null,
         });
       }
 
-      // Maintain GA hit counter `_s` per session (shared).
-      if (state) state.hitCounter = (state.hitCounter || 0) + 1;
+      // Maintain GA hit counter `_s` per session (shared). An annotation carries the current value.
+      if (!annotation && state) state.hitCounter = (state.hitCounter || 0) + 1;
 
+      // An ordinary send that succeeds releases the held annotations, even while other
+      // destinations are still pending.
+      const observe = (send: ReturnType<typeof sendWithRetries>) =>
+        annotation
+          ? send
+          : send.then((result) => {
+              if (transportSucceeded(result)) releaseHeldAnnotations();
+              return result;
+            });
       const sendPromises: Array<Promise<unknown>> = [];
       for (const pid of destinations) {
         const pcfg = getPropertyConfig(getState, pid);
@@ -340,8 +477,9 @@ export function createDispatcher({
         if (language) browser.ul = language;
         if (screenResolution) browser.sr = screenResolution;
 
-        // Ensure client cookie exists for this property cookie namespace (if allowed).
-        if (!analyticsDenied) {
+        // Ensure client cookie exists for this property cookie namespace (if allowed). An
+        // annotation only reads the existing cookie.
+        if (!annotation && !analyticsDenied) {
           if (cs.debug) {
             const clientCookieName = buildD8aClientCookieName(cs.cookiePrefix);
             const clientCookieBefore = jar.get(clientCookieName);
@@ -388,6 +526,16 @@ export function createDispatcher({
           }
         }
 
+        // An annotation never writes the client cookie, so it must not rely on one existing: with
+        // consent it uses a valid client cookie, otherwise (and always without consent, as any
+        // cookieless hit) the page's in-memory anonymous ID. It joins an earlier session only when
+        // that was the earlier hits' cid and the session is still open.
+        const annotationClientId = annotation
+          ? (!analyticsDenied
+              ? parseD8aClientCookie(jar.get(buildD8aClientCookieName(cs.cookiePrefix)))?.cid
+              : null) || getOrCreateAnonCid({ windowRef: w, state })
+          : null;
+
         const q = buildGa4CollectQueryParams({
           propertyId: pid,
           eventName: ev.name,
@@ -395,6 +543,7 @@ export function createDispatcher({
           cookieHeader: analyticsDenied ? "" : String(w.document?.cookie || ""),
           clientId:
             resolvedClientId ||
+            annotationClientId ||
             (analyticsDenied ? getOrCreateAnonCid({ windowRef: w, state }) : null),
           userId: resolvedUserId,
           cookiePrefix: cs.cookiePrefix,
@@ -416,22 +565,34 @@ export function createDispatcher({
           debugMode: resolvedDebugMode,
         });
         attachD8aCollectMetadata(q);
-        const url = `${collectBase}?${q.toString()}`;
-        sendPromises.push(sendWithRetries({ url, windowRef: w, useBeacon }));
+        for (const [k, v] of Object.entries(wireParams)) q.set(k, v);
+        const query = q.toString();
+        if (query.length > MAX_QUERY_LENGTH) {
+          sendPromises.push(
+            observe(sendWithRetries({ url: collectBase, body: query, windowRef: w, useBeacon })),
+          );
+        } else {
+          sendPromises.push(
+            observe(sendWithRetries({ url: `${collectBase}?${query}`, windowRef: w, useBeacon })),
+          );
+        }
       }
-      if (sendPromises.length > 0) {
-        await Promise.all(sendPromises);
-        sent += sendPromises.length;
-      }
+      sent += sendPromises.length;
+      if (concurrent) pending.push(...sendPromises);
+      else if (sendPromises.length > 0) await Promise.all(sendPromises);
     }
+    if (pending.length > 0) await Promise.all(pending);
 
     // If there are more events pending, schedule another flush.
     if (queue.length > 0) ensureTimer();
     return { sent };
   }
 
-  function flushNow({ useBeacon = false }: { useBeacon?: boolean } = {}) {
-    return flush({ useBeacon: useBeacon === true });
+  function flushNow({
+    useBeacon = false,
+    concurrent = false,
+  }: { useBeacon?: boolean; concurrent?: boolean } = {}) {
+    return flush({ useBeacon: useBeacon === true, concurrent: concurrent === true });
   }
 
   function attachLifecycleFlush() {
@@ -440,6 +601,8 @@ export function createDispatcher({
     lifecycleAttached = true;
 
     w.addEventListener("pagehide", () => {
+      // The page is leaving: held annotations go with the exit flush.
+      exiting = true;
       // Ensure user_engagement carries the accumulated engagement time.
       try {
         const ids = getPropertyIds(getState);
@@ -449,7 +612,12 @@ export function createDispatcher({
       } catch {
         // ignore
       }
-      flush({ useBeacon: false });
+      flush({ useBeacon: false, concurrent: true });
+    });
+
+    // Restored from the back/forward cache: the hold applies again.
+    w.addEventListener("pageshow", (event: unknown) => {
+      if ((event as { persisted?: boolean } | undefined)?.persisted) exiting = false;
     });
 
     if (w.document?.addEventListener) {
@@ -464,7 +632,7 @@ export function createDispatcher({
             // ignore
           }
           // Always use fetch(keepalive) on lifecycle flushes (no sendBeacon/ping).
-          flush({ useBeacon: false });
+          flush({ useBeacon: false, concurrent: true });
         }
       });
     }

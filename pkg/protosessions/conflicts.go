@@ -44,7 +44,9 @@ func GetConflictCheckRequests(
 }
 
 // GetRemoveHitRelatedMetadataRequests returns a list of remove all
-// hit related metadata requests for a given proto session and settings
+// hit related metadata requests for a given proto session and settings. Annotation hits are
+// skipped: they never register identifiers, and removal deletes an identifier key whoever owns
+// it, so an annotation must never cause one.
 func GetRemoveHitRelatedMetadataRequests(
 	protoSession []*hits.Hit,
 	settings *properties.Settings,
@@ -58,6 +60,9 @@ func GetRemoveHitRelatedMetadataRequests(
 	sessionStampToHit := make(map[string]*hits.Hit)
 	if settings.SessionJoinBySessionStamp {
 		for _, hit := range protoSession {
+			if hit.Annotation {
+				continue
+			}
 			sessionStamp, ok := GetIsolatedSessionStamp(hit)
 			if !ok {
 				logrus.Errorf("missing isolated session stamp metadata for hit %s, skipping metadata removal", hit.ID)
@@ -82,6 +87,9 @@ func GetRemoveHitRelatedMetadataRequests(
 	userIDToHit := make(map[string]*hits.Hit)
 	if settings.SessionJoinByUserID {
 		for _, hit := range protoSession {
+			if hit.Annotation {
+				continue
+			}
 			if hit.UserID != nil {
 				userIDStamp, ok := GetIsolatedUserIDStamp(hit)
 				if !ok {

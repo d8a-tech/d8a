@@ -14,6 +14,11 @@ func (e *protosessionErrorImpl) Error() string {
 	return e.err.Error()
 }
 
+// Unwrap returns the underlying error.
+func (e *protosessionErrorImpl) Unwrap() error {
+	return e.err
+}
+
 func (e *protosessionErrorImpl) IsRetryable() bool {
 	return e.isRetryable
 }

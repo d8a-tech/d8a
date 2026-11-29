@@ -12,12 +12,15 @@ import type { WindowLikeTransport } from "../types.ts";
 
 export async function sendWithRetries({
   url,
+  body,
   windowRef,
   useBeacon,
   maxRetries = 1,
   initialBackoffMs = 200,
 }: {
   url: string;
+  // Optional request body (one URL-encoded hit per line).
+  body?: string;
   windowRef: WindowLikeTransport;
   useBeacon: boolean;
   maxRetries?: number;
@@ -27,10 +30,10 @@ export async function sendWithRetries({
   const beacon = w?.navigator?.sendBeacon;
 
   if (useBeacon && typeof beacon === "function") {
-    // sendBeacon doesn't give us status, so it's best-effort.
+    // sendBeacon doesn't give us status, so it's best-effort; false means it wasn't queued.
     try {
-      beacon.call(w.navigator, url);
-      return { ok: true, via: "beacon" as const };
+      const queued = beacon.call(w.navigator, url, body) === true;
+      return { ok: queued, via: "beacon" as const, queued };
     } catch {
       // fall back to fetch path
     }
@@ -48,6 +51,7 @@ export async function sendWithRetries({
     cache: "no-store",
     redirect: "follow",
     mode: "no-cors",
+    ...(body != null ? { body } : {}),
   } as const;
 
   let attempt = 0;

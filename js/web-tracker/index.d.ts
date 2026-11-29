@@ -148,16 +148,69 @@ export type QueueConsumer = {
   setOnConfig(fn: (propertyId: string, params: D8aConfigParams) => void): void;
 };
 
+/** What a wire params resolver learns about the hit it is resolved for. */
+export type WireParamsContext = {
+  /** Effective `analytics_storage` is denied for this hit (the consent its `gcs` reports). */
+  analyticsStorageDenied: boolean;
+};
+
+export type EnqueueEventOptions = {
+  /**
+   * Params sent as-is on the wire (no `ep.`/`epn.` prefix). A function is called when the
+   * event is sent, with that hit's consent; it returns the params, or null to drop the event.
+   */
+  wireParams?: Record<string, string> | ((ctx: WireParamsContext) => Record<string, string> | null);
+  /**
+   * The event describes the visit rather than being user activity: it reads the tracker's state
+   * and changes none of it (no engagement time or `_et`, no session activity or new session, no
+   * hit counter advance, no cookie writes).
+   */
+  annotation?: boolean;
+};
+
 export type Dispatcher = {
-  enqueueEvent(name: string, params?: D8aEventParams): void;
-  flush(opts: { useBeacon: boolean }): Promise<{ sent: number }>;
-  flushNow(opts?: { useBeacon?: boolean }): Promise<{ sent: number }>;
+  enqueueEvent(name: string, params?: D8aEventParams, opts?: EnqueueEventOptions): void;
+  flush(opts: { useBeacon: boolean; concurrent?: boolean }): Promise<{ sent: number }>;
+  flushNow(opts?: { useBeacon?: boolean; concurrent?: boolean }): Promise<{ sent: number }>;
   attachLifecycleFlush(): void;
+};
+
+/** Consent access for extensions bundled with the tracker. */
+export type ConsentHook = {
+  /** Effective `analytics_storage` (mirrored gtag/GTM consent first), or undefined when unset. */
+  analyticsStorage(): "granted" | "denied" | undefined;
+  /** Called whenever the effective `analytics_storage` changes; returns an unsubscribe function. */
+  onAnalyticsStorageChange(cb: (value: "granted" | "denied" | undefined) => void): () => void;
+};
+
+/**
+ * Features the runtime offers to bundled extensions. `installD8a()` may return a runtime that an
+ * older tracker on the page installed (without this field), so extensions check it first.
+ */
+export type ExtensionCapabilities = Readonly<{
+  wireParams: true;
+  annotation: true;
+  concurrentFlush: true;
+  consentHook: true;
+  dispatchTimeWireParams: true;
+  configHook: true;
+}>;
+
+/** Configured properties for extensions bundled with the tracker. */
+export type ConfigHook = {
+  /**
+   * Calls `cb` for every property already configured, then for each later `config` call
+   * (repeats included). Returns a function that removes the listener.
+   */
+  onPropertyConfigured(cb: (propertyId: string) => void): () => void;
 };
 
 export type InstallD8aResult = {
   consumer: QueueConsumer;
   dispatcher: Dispatcher;
+  consent: ConsentHook;
+  capabilities: ExtensionCapabilities;
+  config: ConfigHook;
   dataLayerName: string;
   globalName: string;
 };

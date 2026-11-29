@@ -11,17 +11,23 @@ type deduplicatingBatchedIOBackend struct {
 	underlying BatchedIOBackend
 }
 
-// NewDeduplicatingBatchedIOBackend wraps a BatchedIOBackend and deduplicates requests
+// NewDeduplicatingBatchedIOBackend wraps a BatchedIOBackend and deduplicates requests.
 func NewDeduplicatingBatchedIOBackend(underlying BatchedIOBackend) BatchedIOBackend {
 	return &deduplicatingBatchedIOBackend{underlying: underlying}
 }
 
+// GetIdentifierConflicts deduplicates identical requests (same identifier, client and ReadOnly).
+// A call that mixes read-only and registering requests is passed through unchanged: in
+// read(A), register(A), read(A) the two reads have different answers.
 func (d *deduplicatingBatchedIOBackend) GetIdentifierConflicts(
 	ctx context.Context,
 	requests []*IdentifierConflictRequest,
 ) []*IdentifierConflictResponse {
 	if len(requests) == 0 {
 		return nil
+	}
+	if mixesReadOnly(requests) {
+		return d.underlying.GetIdentifierConflicts(ctx, requests)
 	}
 
 	seen := make(map[string]int) // key -> index in deduplicated slice
@@ -30,10 +36,11 @@ func (d *deduplicatingBatchedIOBackend) GetIdentifierConflicts(
 
 	for i, req := range requests {
 		key := fmt.Sprintf(
-			"%s:%s:%s",
+			"%s:%s:%s:%t",
 			req.IdentifierType,
 			req.ExtractIdentifier(req.Hit),
 			req.Hit.AuthoritativeClientID,
+			req.ReadOnly,
 		)
 		if idx, exists := seen[key]; exists {
 			originalToDedup[i] = idx
@@ -54,34 +61,63 @@ func (d *deduplicatingBatchedIOBackend) GetIdentifierConflicts(
 	return responses
 }
 
+func mixesReadOnly(requests []*IdentifierConflictRequest) bool {
+	for _, req := range requests[1:] {
+		if req.ReadOnly != requests[0].ReadOnly {
+			return true
+		}
+	}
+	return false
+}
+
 type markKey struct {
 	ProtoSessionID hits.ClientID
 	BucketID       int64
 }
 
+// appendPosition locates an original append request in its deduplicated request: the index and
+// the range of its annotations, so each keeps its own RequireOpenAfterBucket and Attached result.
+type appendPosition struct {
+	index           int
+	annotationStart int
+	annotationCount int
+}
+
 func deduplicateAppendRequests(
 	requests []*AppendHitsToProtoSessionRequest,
-) (dedup []*AppendHitsToProtoSessionRequest, originalToDedup []int) {
+) (dedup []*AppendHitsToProtoSessionRequest, positions []appendPosition) {
 	seen := make(map[hits.ClientID]int)
-	originalToDedup = make([]int, len(requests))
+	positions = make([]appendPosition, len(requests))
 
 	for i, req := range requests {
-		if idx, exists := seen[req.ProtoSessionID]; exists {
-			originalToDedup[i] = idx
-			dedup[idx].Hits = append(dedup[idx].Hits, req.Hits...)
-		} else {
-			idx := len(dedup)
+		idx, exists := seen[req.ProtoSessionID]
+		if !exists {
+			idx = len(dedup)
 			seen[req.ProtoSessionID] = idx
-			originalToDedup[i] = idx
-			hitsCopy := make([]*hits.Hit, len(req.Hits))
-			copy(hitsCopy, req.Hits)
-			dedup = append(dedup, &AppendHitsToProtoSessionRequest{
-				ProtoSessionID: req.ProtoSessionID,
-				Hits:           hitsCopy,
-			})
+			dedup = append(dedup, &AppendHitsToProtoSessionRequest{ProtoSessionID: req.ProtoSessionID})
 		}
+		merged := dedup[idx]
+		positions[i] = appendPosition{
+			index:           idx,
+			annotationStart: len(merged.Annotations),
+			annotationCount: len(req.Annotations),
+		}
+		merged.Hits = append(merged.Hits, req.Hits...)
+		merged.Annotations = append(merged.Annotations, req.Annotations...)
 	}
-	return dedup, originalToDedup
+	return dedup, positions
+}
+
+// appendResponseFor maps a deduplicated append response back to an original request.
+func appendResponseFor(
+	response *AppendHitsToProtoSessionResponse,
+	position appendPosition,
+) *AppendHitsToProtoSessionResponse {
+	attached := make([]bool, position.annotationCount)
+	if response.Attached != nil {
+		copy(attached, response.Attached[position.annotationStart:position.annotationStart+position.annotationCount])
+	}
+	return &AppendHitsToProtoSessionResponse{Err: response.Err, Attached: attached}
 }
 
 func deduplicateGetRequests(
@@ -133,7 +169,7 @@ func (d *deduplicatingBatchedIOBackend) HandleBatch(
 	[]*GetProtoSessionHitsResponse,
 	[]*MarkProtoSessionClosingForGivenBucketResponse,
 ) {
-	appendDedup, appendOriginalToDedup := deduplicateAppendRequests(appendHitsRequests)
+	appendDedup, appendPositions := deduplicateAppendRequests(appendHitsRequests)
 	getDedup, getOriginalToDedup := deduplicateGetRequests(getProtoSessionHitsRequests)
 	markDedup, markOriginalToDedup := deduplicateMarkRequests(markProtoSessionClosingForGivenBucketRequests)
 
@@ -143,7 +179,7 @@ func (d *deduplicatingBatchedIOBackend) HandleBatch(
 
 	appendResponses := make([]*AppendHitsToProtoSessionResponse, len(appendHitsRequests))
 	for i := range appendHitsRequests {
-		appendResponses[i] = appendDedupResp[appendOriginalToDedup[i]]
+		appendResponses[i] = appendResponseFor(appendDedupResp[appendPositions[i].index], appendPositions[i])
 	}
 
 	getResponses := make([]*GetProtoSessionHitsResponse, len(getProtoSessionHitsRequests))
