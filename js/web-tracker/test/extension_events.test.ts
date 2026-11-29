@@ -667,3 +667,45 @@ test("consent revoked while an annotation is held applies when it is released", 
   assert.equal(note.get("_bse"), "reduced");
   assert.equal(note.get("_bsh"), null);
 });
+
+test("on exit with the gate closed, ordinary events take the bounded batch first", async () => {
+  const restoreClock = freezeClock();
+  try {
+    // given: two slots per batch and [note1, note2, page_view] queued, none sent yet
+    const { w, d, state } = setup();
+    state.propertyConfigs[PROPERTY_ID].max_batch_size = 2;
+    d.attachLifecycleFlush();
+    d.enqueueEvent("note1", {}, { annotation: true });
+    d.enqueueEvent("note2", {}, { annotation: true });
+    d.enqueueEvent("page_view", {});
+
+    // when
+    pagehide(w);
+    await settle();
+
+    // then: the page view first, then one annotation; the other stays queued
+    assert.deepEqual(sentNames(w), ["page_view", "note1"]);
+  } finally {
+    restoreClock();
+  }
+});
+
+test("on exit with only annotations queued, they fill the bounded batch", async () => {
+  const restoreClock = freezeClock();
+  try {
+    // given
+    const { w, d, state } = setup();
+    state.propertyConfigs[PROPERTY_ID].max_batch_size = 2;
+    d.attachLifecycleFlush();
+    for (const name of ["note1", "note2", "note3"]) d.enqueueEvent(name, {}, { annotation: true });
+
+    // when
+    pagehide(w);
+    await settle();
+
+    // then
+    assert.deepEqual(sentNames(w), ["note1", "note2"]);
+  } finally {
+    restoreClock();
+  }
+});

@@ -223,15 +223,19 @@ export function createDispatcher({
     if (queue.length > 0) ensureTimer();
   }
 
-  // The next batch. While holding, annotations stay queued in order and ordinary events behind
-  // them are taken.
+  // The next batch. Until an ordinary send succeeded, ordinary events are taken first, in order;
+  // annotations stay queued, except on exit, where they fill the slots ordinary events left.
   function takeBatch(max: number) {
-    if (!holding()) return queue.splice(0, max);
+    if (ordinarySent) return queue.splice(0, max);
     const batch: QueuedEvent[] = [];
-    for (let i = 0; i < queue.length && batch.length < max;) {
-      if (isAnnotation(queue[i])) i++;
-      else batch.push(...queue.splice(i, 1));
-    }
+    const take = (wanted: (ev: QueuedEvent) => boolean) => {
+      for (let i = 0; i < queue.length && batch.length < max;) {
+        if (wanted(queue[i])) batch.push(...queue.splice(i, 1));
+        else i++;
+      }
+    };
+    take((ev) => !isAnnotation(ev));
+    if (exiting) take(isAnnotation);
     return batch;
   }
 
