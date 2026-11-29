@@ -91,6 +91,8 @@ export type WireParamsContext = {
  *   client cookie, else the page's in-memory anonymous ID - without consent no persisted cookie
  *   is read. Servers decide on their own whether such hits count; this only keeps the client
  *   state as if the event had not happened.
+ *   Except on pagehide, annotations are held until the transport reports success for an
+ *   ordinary send from this dispatcher. At most 32 are held; additional annotations are dropped.
  */
 export type EnqueueEventOptions = {
   wireParams?: Record<string, string> | ((ctx: WireParamsContext) => Record<string, string> | null);
@@ -112,6 +114,25 @@ function resolveWireParams(
 // Hits whose query string is longer than this are sent in the POST body instead of the URL.
 const MAX_QUERY_LENGTH = 2000;
 
+// Annotations held until the first successful ordinary send; newer ones are dropped.
+const MAX_HELD_ANNOTATIONS = 32;
+
+type QueuedEvent = {
+  name: string;
+  params: Record<string, unknown>;
+  opts?: EnqueueEventOptions;
+};
+
+const isAnnotation = (ev: QueuedEvent) => ev.opts?.annotation === true;
+
+// Success as far as the transport can tell: an opaque (no-cors) or 2xx fetch response, or a
+// beacon the browser queued.
+function transportSucceeded(result: Awaited<ReturnType<typeof sendWithRetries>>) {
+  if (result.via === "beacon") return result.queued === true;
+  const status = result.status;
+  return result.ok && status != null && (status === 0 || (status >= 200 && status < 300));
+}
+
 export function createDispatcher({
   windowRef,
   getState,
@@ -122,12 +143,12 @@ export function createDispatcher({
   const w = windowRef;
   if (!w) throw new Error("createDispatcher: windowRef is required");
 
-  const queue: Array<{
-    name: string;
-    params: Record<string, unknown>;
-    opts?: EnqueueEventOptions;
-  }> = [];
+  const queue: QueuedEvent[] = [];
   let timerId: number | null = null;
+  // Annotations wait for the first successful ordinary send, except on pagehide.
+  let ordinarySent = false;
+  let exiting = false;
+  const holding = () => !ordinarySent && !exiting;
   let lifecycleAttached = false;
   const jar = createCookieJar({ windowRef: w });
 
@@ -176,16 +197,42 @@ export function createDispatcher({
   }
 
   function enqueueEvent(name: string, params: Record<string, unknown>, opts?: EnqueueEventOptions) {
-    queue.push({ name, params: params || {}, opts });
+    const ev = { name, params: params || {}, opts };
+    if (holding() && isAnnotation(ev)) {
+      if (queue.filter(isAnnotation).length >= MAX_HELD_ANNOTATIONS) return;
+      queue.push(ev);
+      return;
+    }
+    queue.push(ev);
 
     const cfg = getPrimaryConfig();
     const maxBatchSize = Number(cfg?.max_batch_size ?? 25);
-    if (queue.length >= maxBatchSize) {
+    const sendable = holding() ? queue.filter((e) => !isAnnotation(e)).length : queue.length;
+    if (sendable >= maxBatchSize) {
       flush({ useBeacon: false });
       return;
     }
 
     ensureTimer();
+  }
+
+  // One-shot: the first successful ordinary send releases the held annotations.
+  function releaseHeldAnnotations() {
+    if (ordinarySent) return;
+    ordinarySent = true;
+    if (queue.length > 0) ensureTimer();
+  }
+
+  // The next batch. While holding, annotations stay queued in order and ordinary events behind
+  // them are taken.
+  function takeBatch(max: number) {
+    if (!holding()) return queue.splice(0, max);
+    const batch: QueuedEvent[] = [];
+    for (let i = 0; i < queue.length && batch.length < max;) {
+      if (isAnnotation(queue[i])) i++;
+      else batch.push(...queue.splice(i, 1));
+    }
+    return batch;
   }
 
   function ensureTimer() {
@@ -218,7 +265,9 @@ export function createDispatcher({
     const primaryId = propertyIds[0] || "";
     const cfgPrimary = primaryId ? getPropertyConfig(getState, primaryId) : {};
     const maxBatchSize = Number(cfgPrimary?.max_batch_size ?? 25);
-    const batch = queue.splice(0, maxBatchSize);
+    const batch = takeBatch(maxBatchSize);
+    // Only held annotations are queued: the next ordinary event arms the timer again.
+    if (batch.length === 0) return { sent: 0 };
 
     const sessionTimeoutMsRaw = cfgPrimary["session_timeout_ms"];
     const sessionTimeoutMs =
@@ -318,6 +367,15 @@ export function createDispatcher({
       // Maintain GA hit counter `_s` per session (shared). An annotation carries the current value.
       if (!annotation && state) state.hitCounter = (state.hitCounter || 0) + 1;
 
+      // An ordinary send that succeeds releases the held annotations, even while other
+      // destinations are still pending.
+      const observe = (send: ReturnType<typeof sendWithRetries>) =>
+        annotation
+          ? send
+          : send.then((result) => {
+              if (transportSucceeded(result)) releaseHeldAnnotations();
+              return result;
+            });
       const sendPromises: Array<Promise<unknown>> = [];
       for (const pid of destinations) {
         const pcfg = getPropertyConfig(getState, pid);
@@ -507,11 +565,11 @@ export function createDispatcher({
         const query = q.toString();
         if (query.length > MAX_QUERY_LENGTH) {
           sendPromises.push(
-            sendWithRetries({ url: collectBase, body: query, windowRef: w, useBeacon }),
+            observe(sendWithRetries({ url: collectBase, body: query, windowRef: w, useBeacon })),
           );
         } else {
           sendPromises.push(
-            sendWithRetries({ url: `${collectBase}?${query}`, windowRef: w, useBeacon }),
+            observe(sendWithRetries({ url: `${collectBase}?${query}`, windowRef: w, useBeacon })),
           );
         }
       }
@@ -539,6 +597,8 @@ export function createDispatcher({
     lifecycleAttached = true;
 
     w.addEventListener("pagehide", () => {
+      // The page is leaving: held annotations go with the exit flush.
+      exiting = true;
       // Ensure user_engagement carries the accumulated engagement time.
       try {
         const ids = getPropertyIds(getState);
@@ -549,6 +609,11 @@ export function createDispatcher({
         // ignore
       }
       flush({ useBeacon: false, concurrent: true });
+    });
+
+    // Restored from the back/forward cache: the hold applies again.
+    w.addEventListener("pageshow", (event: unknown) => {
+      if ((event as { persisted?: boolean } | undefined)?.persisted) exiting = false;
     });
 
     if (w.document?.addEventListener) {

@@ -30,10 +30,10 @@ export async function sendWithRetries({
   const beacon = w?.navigator?.sendBeacon;
 
   if (useBeacon && typeof beacon === "function") {
-    // sendBeacon doesn't give us status, so it's best-effort.
+    // sendBeacon doesn't give us status, so it's best-effort; false means it wasn't queued.
     try {
-      beacon.call(w.navigator, url, body);
-      return { ok: true, via: "beacon" as const };
+      const queued = beacon.call(w.navigator, url, body) === true;
+      return { ok: queued, via: "beacon" as const, queued };
     } catch {
       // fall back to fetch path
     }

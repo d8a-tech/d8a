@@ -10,6 +10,8 @@ export const EXTENSION_CAPABILITIES = Object.freeze({
   /**
    * `dispatcher.enqueueEvent(name, params, { annotation: true })` reads the tracker's state
    * without changing it: no engagement time, session activity, hit counter or cookie writes.
+   * Except on pagehide, annotations are held until the transport reports success for an
+   * ordinary send from this dispatcher. At most 32 are held; additional annotations are dropped.
    */
   annotation: true,
   /** `dispatcher.flushNow({ concurrent: true })` starts every queued request at once. */
