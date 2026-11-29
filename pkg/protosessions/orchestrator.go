@@ -566,6 +566,12 @@ func (o *Orchestrator) checkIdentifierConflicts(
 	results := o.backend.GetIdentifierConflicts(ctx, requests)
 	o.conflictCheckHist.Record(ctx, time.Since(conflictCheckStart).Seconds())
 
+	// A failed lookup means the owner is unknown, not that there is no conflict: retry.
+	for _, result := range results {
+		if result.Err != nil {
+			return nil, nil, NewErrorCausingTaskRetry(result.Err)
+		}
+	}
 	conflicts = make(map[hits.ClientID]*IdentifierConflictResponse)
 	for _, result := range results {
 		if result.HasConflict {

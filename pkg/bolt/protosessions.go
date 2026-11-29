@@ -207,7 +207,7 @@ func (b *boltBatchedIOBackend) HandleBatch(
 	b.publishAppendResponses(appendHitsRequests, appendResponses, appended, err)
 	if err != nil {
 		fillNilGetResponses(getResponses, err)
-		fillNilMarkResponses(markResponses, err)
+		failMarkResponses(markResponses, err)
 	} else {
 		b.decodeGetResponses(getProtoSessionHitsRequests, gets, getResponses)
 
@@ -462,9 +462,11 @@ func fillNilGetResponses(responses []*protosessions.GetProtoSessionHitsResponse,
 	}
 }
 
-func fillNilMarkResponses(responses []*protosessions.MarkProtoSessionClosingForGivenBucketResponse, err error) {
+// failMarkResponses reports a failed or rolled-back transaction on every mark that didn't already
+// fail on its own: marks are filled inside the transaction, so a successful one didn't commit.
+func failMarkResponses(responses []*protosessions.MarkProtoSessionClosingForGivenBucketResponse, err error) {
 	for i := range responses {
-		if responses[i] == nil {
+		if responses[i] == nil || responses[i].Err == nil {
 			responses[i] = protosessions.NewMarkProtoSessionClosingForGivenBucketResponse(err)
 		}
 	}

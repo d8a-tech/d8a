@@ -669,11 +669,23 @@ func TestARolledBackBatchReportsNoAttachedAnnotation(t *testing.T) {
 		return failure
 	}
 
-	// when
-	responses, _, _ := f.backend.HandleBatch(context.Background(),
-		[]*protosessions.AppendHitsToProtoSessionRequest{{ProtoSessionID: sessionID,
-			Annotations: []*protosessions.AnnotationToAttach{{Hit: annotation("note"), RequireOpenAfterBucket: 5}},
-		}}, nil, nil)
+	const fresh = hits.ClientID("fresh-session")
+	pageView := hits.New()
+	pageView.ID = "fresh-page-view"
+
+	// when: the batch also opens a fresh session and marks it closing in bucket 20
+	responses, _, marks := f.backend.HandleBatch(context.Background(),
+		[]*protosessions.AppendHitsToProtoSessionRequest{
+			{ProtoSessionID: sessionID, Annotations: []*protosessions.AnnotationToAttach{
+				{Hit: annotation("note"), RequireOpenAfterBucket: 5},
+			}},
+			protosessions.NewAppendHitsToProtoSessionRequest(fresh, []*hits.Hit{pageView}),
+		},
+		nil,
+		[]*protosessions.MarkProtoSessionClosingForGivenBucketRequest{
+			protosessions.NewMarkProtoSessionClosingForGivenBucketRequest(fresh, 20),
+		},
+	)
 	f.backend.beforeCommit = nil
 
 	// then: the attach ran in the transaction, but the caller gets the error and no success, and
@@ -682,4 +694,13 @@ func TestARolledBackBatchReportsNoAttachedAnnotation(t *testing.T) {
 	require.ErrorIs(t, responses[0].Err, failure)
 	assert.Equal(t, []bool{false}, responses[0].Attached)
 	assert.Empty(t, f.snapshot(10).Annotations[sessionID])
+	// and the mark reports the rollback; neither it nor the fresh session was persisted
+	require.ErrorIs(t, responses[1].Err, failure)
+	require.ErrorIs(t, marks[0].Err, failure)
+	require.NoError(t, f.db.View(func(tx *bolt.Tx) error {
+		assert.Nil(t, tx.Bucket([]byte(sessionToBucketMapBucket)).Get([]byte(fresh)))
+		assert.Nil(t, tx.Bucket([]byte(timingWheelBucketsBucket)).Bucket(f.backend.bucketKey(20)))
+		assert.Nil(t, tx.Bucket([]byte(protoSessionsBucket)).Bucket(f.backend.protoSessionKey(fresh)))
+		return nil
+	}))
 }
