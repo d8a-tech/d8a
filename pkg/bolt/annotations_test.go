@@ -508,3 +508,26 @@ func TestReopeningDropsLegacyAnnotationStateAndKeepsSessions(t *testing.T) {
 		[]*protosessions.RemoveProtoSessionHitsRequest{protosessions.NewRemoveProtoSessionHitsRequest(sessionID)}, nil, nil)
 	require.NoError(t, removed[0].Err)
 }
+
+func TestAnUnreadableAnnotationIsOmittedAndTheSessionStillCloses(t *testing.T) {
+	// given: a session with two annotations, one of them unreadable
+	f := newAnnotationFixture(t)
+	f.openSession(sessionID, 10)
+	f.attach(sessionID, 5, []int64{6, 6}, annotation("a1"), annotation("a2"))
+	require.NoError(t, f.db.Update(func(tx *bolt.Tx) error {
+		stored := tx.Bucket([]byte(annotationsBucket)).Bucket(f.backend.annotationsKey(sessionID))
+		require.NotNil(t, stored.Get([]byte("a1")))
+		return stored.Put([]byte("a1"), []byte{0xff, 0x00, 0x13})
+	}))
+
+	// when
+	snapshot := f.snapshot(10)
+
+	// then: no error, the ordinary hit is there, only the readable annotation is returned, and
+	// the unreadable one is deleted with the session
+	require.Len(t, snapshot.ProtoSessions, 1)
+	assert.Equal(t, []string{"ordinary-" + string(sessionID)}, ids(snapshot.ProtoSessions[0]))
+	assert.Equal(t, []string{"a2"}, ids(snapshot.Annotations[sessionID]))
+	f.cleanup(sessionID)
+	assert.Equal(t, 0, f.countKeys(annotationsBucket))
+}

@@ -371,3 +371,35 @@ func TestCancellingWaitsForTheBucketBeingClosed(t *testing.T) {
 	<-stopped
 	assert.Equal(t, []string{"a1 | "}, summary(p.closed))
 }
+
+// corrupt overwrites a stored annotation with bytes that don't decode.
+func (p *pipeline) corrupt(annotationID string) {
+	found := false
+	require.NoError(p.t, p.db.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket([]byte("annotations.v2")).ForEach(func(key, _ []byte) error {
+			stored := tx.Bucket([]byte("annotations.v2")).Bucket(key)
+			if stored == nil || stored.Get([]byte(annotationID)) == nil {
+				return nil
+			}
+			found = true
+			return stored.Put([]byte(annotationID), []byte{0xff, 0x00, 0x13})
+		})
+	}))
+	require.True(p.t, found, annotationID)
+}
+
+func TestAnUnreadableAnnotationDoesNotCostAnOrdinarySession(t *testing.T) {
+	// given: two sessions closing in successive buckets, each with an annotation; only the
+	// first session's annotation is unreadable
+	p := newPipeline(t)
+	p.send(hitAt("a", "a1", 0), annotationAt("a", "a-note", 1))
+	p.send(hitAt("b", "b1", 5), annotationAt("b", "b-note", 6))
+	p.corrupt("a-note")
+
+	// when
+	closed := p.closeUpTo(200, 2)
+
+	// then: both sessions close; the first without its unreadable annotation
+	assert.Equal(t, []string{"a1 | ", "b1 | b-note"}, summary(closed))
+	require.Eventually(t, func() bool { return p.countKeys("annotations.v2") == 0 }, 5*time.Second, 5*time.Millisecond)
+}

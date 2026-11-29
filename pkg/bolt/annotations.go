@@ -1,12 +1,14 @@
 package bolt
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
 
 	"github.com/d8a-tech/d8a/pkg/hits"
 	"github.com/d8a-tech/d8a/pkg/protosessions"
+	"github.com/sirupsen/logrus"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -186,19 +188,30 @@ func (b *boltBatchedIOBackend) copyAnnotations(
 	return nil
 }
 
-// decodeAnnotations decodes the annotations read in a bucket snapshot.
+// decodeAnnotations decodes the annotations read in a bucket snapshot. An unreadable annotation
+// is reported and omitted: annotations only enrich sessions, so one must never fail the closing
+// of ordinary sessions. Its stored value is deleted with the session.
 func (b *boltBatchedIOBackend) decodeAnnotations(
 	encoded map[hits.ClientID][][]byte,
-) (map[hits.ClientID][]*hits.Hit, error) {
+) map[hits.ClientID][]*hits.Hit {
 	decoded := make(map[hits.ClientID][]*hits.Hit, len(encoded))
 	for sessionID, values := range encoded {
-		annotations, err := b.decodeHits(values)
-		if err != nil {
-			return nil, err
+		annotations := make([]*hits.Hit, 0, len(values))
+		for _, value := range values {
+			var annotation *hits.Hit
+			if err := b.decoder(bytes.NewBuffer(value), &annotation); err != nil {
+				logrus.WithError(err).WithField("session", sessionID).
+					Warn("omitting an unreadable annotation")
+				continue
+			}
+			if annotation == nil {
+				continue
+			}
+			annotations = append(annotations, annotation)
 		}
 		decoded[sessionID] = annotations
 	}
-	return decoded, nil
+	return decoded
 }
 
 // removeAnnotationState deletes a proto-session's annotations, with its hits.

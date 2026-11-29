@@ -453,7 +453,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 
 		if responses[i] == nil {
 			responses[i] = protosessions.NewGetAllProtosessionsForBucketResponse(decodedProtoSessions, nil)
-			responses[i].Annotations, responses[i].Err = b.decodeAnnotations(encodedAnnotations[i])
+			responses[i].Annotations = b.decodeAnnotations(encodedAnnotations[i])
 		}
 	}
 
