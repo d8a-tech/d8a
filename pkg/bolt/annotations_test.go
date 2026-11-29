@@ -30,7 +30,11 @@ func newAnnotationFixture(t *testing.T) *annotationFixture {
 	return newAnnotationFixtureWith(t, encoding.CBOREncoder, encoding.CBORDecoder)
 }
 
-func newAnnotationFixtureWith(t *testing.T, encoder encoding.EncoderFunc, decoder encoding.DecoderFunc) *annotationFixture {
+func newAnnotationFixtureWith(
+	t *testing.T,
+	encoder encoding.EncoderFunc,
+	decoder encoding.DecoderFunc,
+) *annotationFixture {
 	f := &annotationFixture{t: t, path: filepath.Join(t.TempDir(), "bolt.db"), encoder: encoder, decoder: decoder}
 	f.open()
 	t.Cleanup(func() { _ = f.db.Close() })
@@ -42,7 +46,9 @@ func (f *annotationFixture) open() {
 	require.NoError(f.t, err)
 	backend, err := NewBatchedProtosessionsIOBackend(db, f.encoder, f.decoder)
 	require.NoError(f.t, err)
-	f.db, f.backend = db, backend.(*boltBatchedIOBackend)
+	boltBackend, ok := backend.(*boltBatchedIOBackend)
+	require.True(f.t, ok)
+	f.db, f.backend = db, boltBackend
 }
 
 func (f *annotationFixture) reopen() {
@@ -55,7 +61,9 @@ func (f *annotationFixture) openSession(id hits.ClientID, closingBucket int64) {
 	hit := hits.New()
 	hit.ID = "ordinary-" + string(id)
 	_, _, marks := f.backend.HandleBatch(context.Background(),
-		[]*protosessions.AppendHitsToProtoSessionRequest{protosessions.NewAppendHitsToProtoSessionRequest(id, []*hits.Hit{hit})},
+		[]*protosessions.AppendHitsToProtoSessionRequest{
+			protosessions.NewAppendHitsToProtoSessionRequest(id, []*hits.Hit{hit}),
+		},
 		nil,
 		[]*protosessions.MarkProtoSessionClosingForGivenBucketRequest{
 			protosessions.NewMarkProtoSessionClosingForGivenBucketRequest(id, closingBucket),
@@ -64,7 +72,12 @@ func (f *annotationFixture) openSession(id hits.ClientID, closingBucket int64) {
 	require.NoError(f.t, marks[0].Err)
 }
 
-func (f *annotationFixture) attach(id hits.ClientID, nowBucket int64, eventBuckets []int64, annotations ...*hits.Hit) []bool {
+func (f *annotationFixture) attach(
+	id hits.ClientID,
+	nowBucket int64,
+	eventBuckets []int64,
+	annotations ...*hits.Hit,
+) []bool {
 	responses := f.backend.AttachAnnotations(context.Background(), []*protosessions.AttachAnnotationsRequest{{
 		ProtoSessionID: id, Annotations: annotations, EventBuckets: eventBuckets, NowBucket: nowBucket,
 	}})
@@ -379,12 +392,15 @@ func TestLookupIdentifierOwnersIsReadOnly(t *testing.T) {
 }
 
 // populated is an annotation as the receiver produces it: body, parsed params and metadata.
-func populated(id string, payload string) *hits.Hit {
+func populated(id, payload string) *hits.Hit {
 	hit := annotation(id)
 	hit.EventName = "bot_behaviour"
 	hit.PropertyID = "property-1"
 	hit.Request.Body = []byte("v=2&en=bot_behaviour&_bsb=" + payload)
-	for k, v := range map[string]string{"v": "2", "en": "bot_behaviour", "_bss": "3", "_bsr": "hide", "_bsb": payload, "_p": "1"} {
+	params := map[string]string{
+		"v": "2", "en": "bot_behaviour", "_bss": "3", "_bsr": "hide", "_bsb": payload, "_p": "1",
+	}
+	for k, v := range params {
 		hit.Request.QueryParams.Set(k, v)
 	}
 	hit.Request.Headers.Set("User-Agent", "Mozilla/5.0")
