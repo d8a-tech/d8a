@@ -70,6 +70,10 @@ type Hit struct {
 
 	Metadata map[string]string `cbor:"md"`
 	Request  *ParsedRequest    `cbor:"sa"`
+
+	// Annotation marks a hit that may only enrich an already open session: it never becomes an
+	// event and never creates, extends or merges a session.
+	Annotation bool `cbor:"an,omitempty"`
 }
 
 func (h *Hit) MustParsedRequest() *ParsedRequest {

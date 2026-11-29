@@ -12,7 +12,7 @@ const (
 	MaxAnnotationBytesPerProtoSession = 512 * 1024
 )
 
-// AnnotationBackend stores annotation hits (see hits.RoleAnnotation) next to the proto-session
+// AnnotationBackend stores annotation hits (see hits.Hit.Annotation) next to the proto-session
 // they enrich. A BatchedIOBackend that doesn't implement it gets no annotations: the
 // orchestrator drops them.
 //

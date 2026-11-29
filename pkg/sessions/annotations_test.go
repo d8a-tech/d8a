@@ -25,7 +25,7 @@ func closerHit(id string, seconds int, annotation bool) *hits.Hit {
 	h.PropertyID = "property"
 	h.Request.ServerReceivedTime = time.Date(2025, 1, 1, 12, 0, seconds, 0, time.UTC)
 	if annotation {
-		hits.MarkAnnotation(h)
+		h.Annotation = true
 	}
 	return h
 }

@@ -136,7 +136,7 @@ func hitAt(clientID, id string, seconds int) *hits.Hit {
 
 func annotationAt(clientID, id string, seconds int) *hits.Hit {
 	h := hitAt(clientID, id, seconds)
-	hits.MarkAnnotation(h)
+	h.Annotation = true
 	return h
 }
 
@@ -146,7 +146,7 @@ func summary(closed [][]*hits.Hit) []string {
 	for _, session := range closed {
 		var ordinary, annotations []string
 		for _, h := range session {
-			if hits.IsAnnotation(h) {
+			if h.Annotation {
 				annotations = append(annotations, h.ID)
 			} else {
 				ordinary = append(ordinary, h.ID)

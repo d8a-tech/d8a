@@ -250,7 +250,7 @@ func (o *Orchestrator) processBatch(
 		return nil
 	}
 
-	// Annotation hits (hits.RoleAnnotation) only enrich sessions that are already open. They take
+	// Annotation hits (hits.Hit.Annotation) only enrich sessions that are already open. They take
 	// none of the steps below - no identifier registration, eviction, bucket mark or timing wheel
 	// update - and are attached after the ordinary hits are saved, so they can join a session
 	// created in this very batch. See attachAnnotations.

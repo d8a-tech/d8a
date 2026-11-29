@@ -16,7 +16,7 @@ type SessionWriter interface {
 }
 
 // AnnotationEnricher derives enrichment for a proto-session's events from its annotation hits
-// (see hits.RoleAnnotation), before any column runs. It may only add namespaced, gob-safe values
+// (see hits.Hit.Annotation), before any column runs. It may only add namespaced, gob-safe values
 // (strings) to event.Metadata, and must not mutate the hits: a retried close must give the same
 // result. Annotations without a fitting event contribute nothing.
 type AnnotationEnricher func(events []*schema.Event, annotations []*hits.Hit)
@@ -108,7 +108,7 @@ func (c *DirectCloser) Close(protosessions [][]*hits.Hit) error {
 func splitAnnotations(protosession []*hits.Hit) (ordinary, annotations []*hits.Hit) {
 	ordinary = make([]*hits.Hit, 0, len(protosession))
 	for _, hit := range protosession {
-		if hits.IsAnnotation(hit) {
+		if hit != nil && hit.Annotation {
 			annotations = append(annotations, hit)
 		} else {
 			ordinary = append(ordinary, hit)

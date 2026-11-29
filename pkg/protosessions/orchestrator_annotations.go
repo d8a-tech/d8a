@@ -33,7 +33,7 @@ func init() {
 // sorted deterministically by time, then ID.
 func partitionAnnotations(batch []*hits.Hit) (ordinary, annotations []*hits.Hit) {
 	for _, hit := range batch {
-		if hits.IsAnnotation(hit) {
+		if hit != nil && hit.Annotation {
 			annotations = append(annotations, hit)
 		} else {
 			ordinary = append(ordinary, hit)

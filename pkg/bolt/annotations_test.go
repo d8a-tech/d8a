@@ -130,7 +130,7 @@ func (f *annotationFixture) countKeys(bucket string) int {
 func annotation(id string) *hits.Hit {
 	hit := hits.New()
 	hit.ID = id
-	hits.MarkAnnotation(hit)
+	hit.Annotation = true
 	return hit
 }
 
