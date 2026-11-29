@@ -30,14 +30,15 @@ var baseTime = time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
 // deduplicating Bolt backend, default identifier isolation, 30 s session timeout and session
 // stamp joins. The closer records what it receives; closeHook can block it or fail the close.
 type pipeline struct {
-	t           *testing.T
-	db          *bbolt.DB
-	annotations protosessions.AnnotationBackend
-	handler     func(map[string]string, *hits.HitProcessingTask) *worker.Error
-	mu          sync.Mutex
-	closed      [][]*hits.Hit
-	closeCalls  [][][]*hits.Hit
-	closeHook   func(batch [][]*hits.Hit) error
+	t          *testing.T
+	db         *bbolt.DB
+	backend    protosessions.BatchedIOBackend
+	handler    func(map[string]string, *hits.HitProcessingTask) *worker.Error
+	mu         sync.Mutex
+	closed     [][]*hits.Hit
+	closeCalls [][][]*hits.Hit
+	closeHook  func(batch [][]*hits.Hit) error
+	requeued   []*hits.Hit
 
 	orchestrator *protosessions.Orchestrator
 	stop         func()
@@ -45,15 +46,23 @@ type pipeline struct {
 }
 
 func newPipeline(t *testing.T, settingsOpts ...properties.TestSettingsOption) *pipeline {
+	return newPipelineWith(t, nil, settingsOpts...)
+}
+
+// newPipelineWith also takes orchestrator options. Requeued hits are kept for requeue().
+func newPipelineWith(
+	t *testing.T,
+	orchestratorOpts []protosessions.OrchestratorOptionsFunc,
+	settingsOpts ...properties.TestSettingsOption,
+) *pipeline {
 	ctx, cancel := context.WithCancel(context.Background())
 	db, err := bbolt.Open(filepath.Join(t.TempDir(), "bolt.db"), 0o600, nil)
 	require.NoError(t, err)
 	boltBackend, err := bolt.NewBatchedProtosessionsIOBackend(db, encoding.CBOREncoder, encoding.CBORDecoder)
 	require.NoError(t, err)
 
-	annotations, ok := boltBackend.(protosessions.AnnotationBackend)
-	require.True(t, ok)
-	p := &pipeline{t: t, db: db, annotations: annotations}
+	backend := protosessions.NewDeduplicatingBatchedIOBackend(boltBackend)
+	p := &pipeline{t: t, db: db, backend: backend}
 	closer := protosessions.NewTestCloser(protosessions.WithCloseHandler(func(batch [][]*hits.Hit) error {
 		p.mu.Lock()
 		p.closeCalls = append(p.closeCalls, batch)
@@ -70,11 +79,17 @@ func newPipeline(t *testing.T, settingsOpts ...properties.TestSettingsOption) *p
 	}))
 	p.orchestrator = protosessions.NewOrchestrator(
 		ctx,
-		protosessions.NewDeduplicatingBatchedIOBackend(boltBackend),
+		backend,
 		protosessions.NewGenericKVTimingWheelBackend("protosessions", storage.NewInMemoryKV()),
 		closer,
-		receiver.NewTestStorage(func([]*hits.Hit) error { return nil }),
+		receiver.NewTestStorage(func(requeued []*hits.Hit) error {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.requeued = append(p.requeued, requeued...)
+			return nil
+		}),
 		properties.NewTestSettingRegistry(settingsOpts...),
+		orchestratorOpts...,
 	)
 	p.handler = protosessions.NewHandler(p.orchestrator)
 	p.stop = func() {
@@ -308,12 +323,12 @@ func TestARetriedCloseReusesTheClosingSnapshot(t *testing.T) {
 	p.closeHook = func(batch [][]*hits.Hit) error {
 		failed := false
 		once.Do(func() {
-			responses := p.annotations.AttachAnnotations(context.Background(), []*protosessions.AttachAnnotationsRequest{{
+			responses, _, _ := p.backend.HandleBatch(context.Background(), []*protosessions.AppendHitsToProtoSessionRequest{{
 				ProtoSessionID: protosessions.GetIsolatedClientID(batch[0][0]),
-				Annotations:    []*hits.Hit{annotationAt("a", "late-note", 2)},
-				EventBuckets:   []int64{0},
-				NowBucket:      0,
-			}})
+				Annotations: []*protosessions.AnnotationToAttach{
+					{Hit: annotationAt("a", "late-note", 2), RequireOpenAfterBucket: 0},
+				},
+			}}, nil, nil)
 			late = responses[0].Attached
 			failed = true
 		})
@@ -402,4 +417,159 @@ func TestAnUnreadableAnnotationDoesNotCostAnOrdinarySession(t *testing.T) {
 	// then: both sessions close; the first without its unreadable annotation
 	assert.Equal(t, []string{"a1 | ", "b1 | b-note"}, summary(closed))
 	require.Eventually(t, func() bool { return p.countKeys("annotations.v2") == 0 }, 5*time.Second, 5*time.Millisecond)
+}
+
+// requeuedIDs lists the IDs of the hits requeued so far, sorted.
+func (p *pipeline) requeuedIDs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ids := make([]string, 0, len(p.requeued))
+	for _, h := range p.requeued {
+		ids = append(ids, h.ID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// requeue sends the requeued hits back through the worker, as the receiver queue would.
+func (p *pipeline) requeue() {
+	p.mu.Lock()
+	requeued := p.requeued
+	p.requeued = nil
+	p.mu.Unlock()
+	if len(requeued) > 0 {
+		p.send(requeued...)
+	}
+}
+
+// hitIn is an ordinary hit of a property, with an explicit session stamp.
+func hitIn(property, clientID, stamp, id string, seconds int) *hits.Hit {
+	h := hitAt(clientID, id, seconds)
+	h.PropertyID = property
+	h.Request.QueryParams.Set("fss", stamp)
+	return h
+}
+
+func annotationIn(property, clientID, stamp, id string, seconds int) *hits.Hit {
+	h := hitIn(property, clientID, stamp, id, seconds)
+	h.Annotation = true
+	return h
+}
+
+func wholeSessionEviction() []protosessions.OrchestratorOptionsFunc {
+	return []protosessions.OrchestratorOptionsFunc{
+		protosessions.WithEvictionStrategy(protosessions.EvictWholeProtosessionStrategy),
+	}
+}
+
+func TestAnAnnotationAcceptedInTheEvictionBatchSurvivesRequeueAndClose(t *testing.T) {
+	var requeued []string
+	run := func(withAnnotations bool) (*pipeline, []string) {
+		p := newPipelineWith(t, wholeSessionEviction())
+		// given: a's session with an annotation, owning stamp s
+		first := []*hits.Hit{hitIn("p1", "a", "s", "a1", 0)}
+		if withAnnotations {
+			first = append(first, annotationIn("p1", "a", "s", "a-note1", 1))
+		}
+		p.send(first...)
+
+		// when: b's hit with stamp s evicts a's session, in a batch with a new annotation for a
+		second := []*hits.Hit{hitIn("p1", "b", "s", "b1", 5)}
+		if withAnnotations {
+			second = append(second, annotationIn("p1", "a", "s", "a-note2", 6))
+		}
+		p.send(second...)
+		requeued = p.requeuedIDs()
+		p.requeue()
+		return p, summary(p.closeUpTo(200, 1))
+	}
+	without, ordinary := run(false)
+	p, closed := run(true)
+
+	// then: the evicted session was fetched with both annotations, including the one attached in
+	// the eviction batch, and requeued with b's hit
+	assert.Equal(t, []string{"a-note1", "a-note2", "a1", "b1"}, requeued)
+
+	// then: one session with both ordinary hits and both annotations, each once; the ordinary
+	// rows are those of the run without annotations; nothing is left in storage
+	assert.Equal(t, []string{"a1,b1 | "}, ordinary)
+	assert.Equal(t, []string{"a1,b1 | a-note1,a-note2"}, closed)
+	for _, pl := range []*pipeline{without, p} {
+		require.Eventually(t, func() bool {
+			return pl.countKeys("annotations.v2") == 0 && pl.countKeys("protosessions") == 0
+		}, 5*time.Second, 5*time.Millisecond)
+	}
+}
+
+func TestAConflictInOnePropertyDoesNotRewriteTheSameClientInAnother(t *testing.T) {
+	strategies := map[string][]protosessions.OrchestratorOptionsFunc{
+		"rewrite in place": nil,
+		"whole session":    wholeSessionEviction(),
+	}
+	for name, opts := range strategies {
+		t.Run(name, func(t *testing.T) {
+			// given: in p1, a owns stamp s; in p2 nobody owns b's stamp
+			p := newPipelineWith(t, opts)
+			p.send(hitIn("p1", "a", "s", "a1", 0), annotationIn("p1", "a", "s", "a-note", 1))
+
+			// when: b sends in both properties in one batch, with stamp s
+			p.send(hitIn("p1", "b", "s", "b1-p1", 5), hitIn("p2", "b", "s", "b1-p2", 5))
+			p.requeue()
+			closed := p.closeUpTo(200, 2)
+
+			// then: p1's b joins a's session; p2's b keeps its own session, not rewritten
+			assert.Equal(t, []string{"a1,b1-p1 | a-note", "b1-p2 | "}, summary(closed))
+			for _, session := range closed {
+				for _, h := range session {
+					if h.ID == "b1-p2" {
+						assert.Equal(t, hits.ClientID("b"), h.AuthoritativeClientID)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestTheSameIncomingClientIsEvictedToEachPropertysOwner(t *testing.T) {
+	// given: in p1, a owns stamp s; in p2, c owns stamp s
+	p := newPipelineWith(t, wholeSessionEviction())
+	p.send(
+		hitIn("p1", "a", "s", "a1", 0), annotationIn("p1", "a", "s", "a-note", 1),
+		hitIn("p2", "c", "s", "c1", 0), annotationIn("p2", "c", "s", "c-note", 1),
+	)
+
+	// when: b sends with stamp s in both properties, in one batch
+	p.send(hitIn("p1", "b", "s", "b1-p1", 5), hitIn("p2", "b", "s", "b1-p2", 5))
+	requeued := p.requeuedIDs()
+	p.requeue()
+	closed := p.closeUpTo(200, 2)
+
+	// then: both owners' sessions were fetched and requeued; each property's b joins its own
+	// owner's session, with that session's annotation
+	assert.Equal(t, []string{"a-note", "a1", "b1-p1", "b1-p2", "c-note", "c1"}, requeued)
+	assert.Equal(t, []string{"a1,b1-p1 | a-note", "b1-p2,c1 | c-note"}, summary(closed))
+	require.Eventually(t, func() bool { return p.countKeys("annotations.v2") == 0 }, 5*time.Second, 5*time.Millisecond)
+}
+
+func TestTheSameOwnerInTwoPropertiesIsEvictedIndependently(t *testing.T) {
+	// given: client a owns stamp s in both properties, each session with an annotation
+	p := newPipelineWith(t, wholeSessionEviction())
+	p.send(
+		hitIn("p1", "a", "s", "a1-p1", 0), annotationIn("p1", "a", "s", "note-p1", 1),
+		hitIn("p2", "a", "s", "a1-p2", 0), annotationIn("p2", "a", "s", "note-p2", 1),
+	)
+
+	// when: b's hits with stamp s evict both, in one batch
+	p.send(hitIn("p1", "b", "s", "b1-p1", 5), hitIn("p2", "b", "s", "b1-p2", 5))
+	requeued := p.requeuedIDs()
+	p.requeue()
+	closed := p.closeUpTo(200, 2)
+
+	// then: both isolated sessions were fetched and requeued; two sessions close, each with its
+	// own hits and annotation
+	assert.Equal(t, []string{"a1-p1", "a1-p2", "b1-p1", "b1-p2", "note-p1", "note-p2"}, requeued)
+	assert.Equal(t, []string{"a1-p1,b1-p1 | note-p1", "a1-p2,b1-p2 | note-p2"}, summary(closed))
+	require.Eventually(t, func() bool {
+		return p.countKeys("annotations.v2") == 0 && p.countKeys("protosessions") == 0
+	}, 5*time.Second, 5*time.Millisecond)
 }

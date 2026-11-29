@@ -252,11 +252,11 @@ func (o *Orchestrator) processBatch(
 
 	// Annotation hits (hits.Hit.Annotation) only enrich sessions that are already open. They take
 	// none of the steps below - no identifier registration, eviction, bucket mark or timing wheel
-	// update - and are attached after the ordinary hits are saved, so they can join a session
-	// created in this very batch. See attachAnnotations.
+	// update - and are attached in the same HandleBatch transaction as the ordinary hits, after
+	// them, so they can join a session created in this very batch. See annotationAppends.
 	hitsBatch, annotations := partitionAnnotations(hitsBatch)
 	if len(hitsBatch) == 0 {
-		return o.attachAnnotations(ctx, annotations)
+		return o.attachAnnotationsOnly(ctx, annotations)
 	}
 
 	// At this point, batch can contain hits from different properties, so we prepare a
@@ -288,7 +288,7 @@ func (o *Orchestrator) processBatch(
 	// Now we have a list of hits, that are not being processed by the timing wheel yet.
 	// We need to check if they have identifier conflicts with other sessions.
 	// The BatchingIOBackend interface allows efficient batching of I/O operations for this orchestrator.
-	conflicts, err := o.checkIdentifierConflicts(ctx, newBatch, batchSettingsRegistry)
+	conflicts, incomingKeys, err := o.checkIdentifierConflicts(ctx, newBatch, batchSettingsRegistry)
 	if err != nil {
 		return err
 	}
@@ -298,13 +298,19 @@ func (o *Orchestrator) processBatch(
 	// and continues normal processing. The `EvictWholeProtosessionStrategy` evicts the entire proto-session
 	// and re-queues it (it's usable when we have for example partitioning and are not sure if the conflicting
 	// session is on the same partition or not). In OSS, we only use `RewriteIDAndUpdateInPlaceStrategy`.
-	hitsToBeSaved, protosessionsForEviction, evictionCount := o.applyEvictionStrategy(newBatch, conflicts)
+	hitsToBeSaved, ownersForEviction, evictionCount := o.applyEvictionStrategy(newBatch, conflicts, incomingKeys)
 	if evictionCount > 0 {
 		o.evictionsCounter.Add(ctx, evictionCount)
 	}
 
 	// Compute and cache isolated client IDs in metadata
 	if err := o.computeAndCacheIsolatedClientIDs(hitsToBeSaved, batchSettingsRegistry); err != nil {
+		return err
+	}
+	// Evicted proto-sessions are addressed by their isolated storage ID: one raw owner can stand for
+	// sessions in several properties.
+	protosessionsForEviction, err := o.isolateEvictionTargets(ownersForEviction, batchSettingsRegistry)
+	if err != nil {
 		return err
 	}
 
@@ -325,17 +331,27 @@ func (o *Orchestrator) processBatch(
 		return NewErrorCausingTaskRetry(err)
 	}
 
-	// Execute the batch: append hits, fetch evicted proto-session hits, mark buckets.
+	// Annotations resolve their owners after the ordinary hits registered their identifiers, and
+	// attach in the same transaction.
+	attachReqs, droppedAnnotations, err := o.annotationAppends(ctx, annotations)
+	if err != nil {
+		return err
+	}
+
+	// Execute the batch: append hits, mark buckets, attach annotations, fetch evicted proto-session hits.
 	handleBatchStart := time.Now()
-	appendResps, getEvictedResps, markResps := o.backend.HandleBatch(ctx, appendReqs, getEvictedReqs, markReqs)
+	appendResps, getEvictedResps, markResps := o.backend.HandleBatch(
+		ctx, append(appendReqs, attachReqs...), getEvictedReqs, markReqs,
+	)
 	o.handleBatchHist.Record(ctx, time.Since(handleBatchStart).Seconds())
 	if err := o.checkHandleBatchResponses(appendResps, markResps); err != nil {
 		return err
 	}
+	countAnnotations(ctx, appendResps[len(appendReqs):], droppedAnnotations)
 
 	// Collect all hits from evicted proto-sessions (both new hits and existing ones fetched from storage)
 	// and re-queue them so they can be processed again with correct AuthoritativeClientID.
-	if err := o.processEvictedProtosessions(ctx, getEvictedResps, protosessionsForEviction); err != nil {
+	if err := o.processEvictedProtosessions(ctx, getEvictedReqs, getEvictedResps, protosessionsForEviction); err != nil {
 		return err
 	}
 
@@ -354,7 +370,25 @@ func (o *Orchestrator) processBatch(
 		o.timingWheel.UpdateTime(newBatch[len(newBatch)-1].MustParsedRequest().ServerReceivedTime)
 		o.hitsReceivedCounter.Add(ctx, int64(len(newBatch)))
 	}
-	return o.attachAnnotations(ctx, annotations)
+	return nil
+}
+
+// attachAnnotationsOnly attaches a batch that has only annotations.
+func (o *Orchestrator) attachAnnotationsOnly(ctx context.Context, annotations []*hits.Hit) ProtosessionError {
+	attachReqs, dropped, err := o.annotationAppends(ctx, annotations)
+	if err != nil {
+		return err
+	}
+	if len(attachReqs) == 0 {
+		annotationsDroppedCounter.Add(ctx, dropped)
+		return nil
+	}
+	appendResps, _, _ := o.backend.HandleBatch(ctx, attachReqs, nil, nil)
+	if err := o.checkHandleBatchResponses(appendResps, nil); err != nil {
+		return err
+	}
+	countAnnotations(ctx, appendResps, dropped)
+	return nil
 }
 
 func (o *Orchestrator) addProtoSessionsHitsForLog(n int) {
@@ -500,12 +534,19 @@ func (o *Orchestrator) seedOutdatedHits(
 }
 
 // checkIdentifierConflicts queries the backend for identifier conflicts across all hits in the batch.
+// Conflicts are keyed by the property-isolated identity of the incoming hit (returned per hit), so
+// a conflict in one property never applies to the same raw client ID in another.
 func (o *Orchestrator) checkIdentifierConflicts(
 	ctx context.Context,
 	newBatch []*hits.Hit,
 	registry properties.SettingsRegistry,
-) (map[hits.ClientID]*IdentifierConflictResponse, ProtosessionError) {
+) (
+	conflicts map[hits.ClientID]*IdentifierConflictResponse,
+	incomingKeys map[*hits.Hit]hits.ClientID,
+	err ProtosessionError,
+) {
 	var requests []*IdentifierConflictRequest
+	incomingKeys = make(map[*hits.Hit]hits.ClientID, len(newBatch))
 	for _, hit := range newBatch {
 		settings, err := registry.GetByPropertyID(hit.PropertyID)
 		if err != nil {
@@ -515,8 +556,9 @@ func (o *Orchestrator) checkIdentifierConflicts(
 				continue
 			}
 			// Possibly a problem with the registry, let's retry.
-			return nil, NewErrorCausingTaskRetry(err)
+			return nil, nil, NewErrorCausingTaskRetry(err)
 		}
+		incomingKeys[hit] = o.identifierIsolationGuardFactory.New(settings).IsolatedClientID(hit)
 		requests = append(requests, GetConflictCheckRequests(hit, settings)...)
 	}
 
@@ -524,26 +566,29 @@ func (o *Orchestrator) checkIdentifierConflicts(
 	results := o.backend.GetIdentifierConflicts(ctx, requests)
 	o.conflictCheckHist.Record(ctx, time.Since(conflictCheckStart).Seconds())
 
-	conflicts := make(map[hits.ClientID]*IdentifierConflictResponse)
+	conflicts = make(map[hits.ClientID]*IdentifierConflictResponse)
 	for _, result := range results {
 		if result.HasConflict {
-			conflicts[result.Request.Hit.AuthoritativeClientID] = result
+			conflicts[incomingKeys[result.Request.Hit]] = result
 		}
 	}
-	return conflicts, nil
+	return conflicts, incomingKeys, nil
 }
 
-// applyEvictionStrategy separates hits into those to save and those requiring eviction.
+// applyEvictionStrategy separates hits into those to save and those requiring eviction. The
+// returned eviction targets are keyed by raw owner (see isolateEvictionTargets).
 func (o *Orchestrator) applyEvictionStrategy(
 	newBatch []*hits.Hit,
 	conflicts map[hits.ClientID]*IdentifierConflictResponse,
+	incomingKeys map[*hits.Hit]hits.ClientID,
 ) (hitsToBeSaved []*hits.Hit, protosessionsForEviction map[hits.ClientID][]*hits.Hit, evictionCount int64) {
 	protosessionsForEviction = make(map[hits.ClientID][]*hits.Hit)
 	hitsToBeSaved = make([]*hits.Hit, 0)
 	evictionCount = 0
 
 	for _, hit := range newBatch {
-		if conflict, ok := conflicts[hit.AuthoritativeClientID]; ok {
+		key, known := incomingKeys[hit]
+		if conflict, ok := conflicts[key]; known && ok {
 			o.evictionStrategy(hit, conflict, &hitsToBeSaved, protosessionsForEviction)
 			evictionCount++
 		} else {
@@ -551,6 +596,32 @@ func (o *Orchestrator) applyEvictionStrategy(
 		}
 	}
 	return hitsToBeSaved, protosessionsForEviction, evictionCount
+}
+
+// isolateEvictionTargets regroups the eviction strategy's targets (keyed by raw owner) by the
+// isolated storage ID of each evicted proto-session, computed from each rewritten hit and its
+// property. Hits keep their raw AuthoritativeClientID for routing.
+func (o *Orchestrator) isolateEvictionTargets(
+	byOwner map[hits.ClientID][]*hits.Hit,
+	registry properties.SettingsRegistry,
+) (map[hits.ClientID][]*hits.Hit, ProtosessionError) {
+	byStorageID := make(map[hits.ClientID][]*hits.Hit, len(byOwner))
+	for _, ownerHits := range byOwner {
+		for _, hit := range ownerHits {
+			settings, err := registry.GetByPropertyID(hit.PropertyID)
+			if err != nil {
+				var notFoundError *properties.NotFoundError
+				if errors.As(err, &notFoundError) {
+					logrus.Warnf("property %q not found, skipping hit", hit.PropertyID)
+					continue
+				}
+				return nil, NewErrorCausingTaskRetry(err)
+			}
+			storageID := o.identifierIsolationGuardFactory.New(settings).IsolatedClientID(hit)
+			byStorageID[storageID] = append(byStorageID[storageID], hit)
+		}
+	}
+	return byStorageID, nil
 }
 
 // buildSaveRequests creates backend requests for appending hits and marking bucket closings.
@@ -590,8 +661,8 @@ func (o *Orchestrator) buildSaveRequests(
 	}
 
 	getEvictedReqs := make([]*GetProtoSessionHitsRequest, 0, len(protosessionsForEviction))
-	for clientID := range protosessionsForEviction {
-		getEvictedReqs = append(getEvictedReqs, NewGetProtoSessionHitsRequest(clientID))
+	for storageID := range protosessionsForEviction {
+		getEvictedReqs = append(getEvictedReqs, NewGetProtoSessionHitsRequest(storageID))
 	}
 
 	return appendReqs, markReqs, getEvictedReqs, nil
@@ -615,21 +686,20 @@ func (o *Orchestrator) checkHandleBatchResponses(
 	return nil
 }
 
-// processEvictedProtosessions collects hits from evicted proto-sessions and re-queues them.
+// processEvictedProtosessions collects hits from evicted proto-sessions (keyed by isolated storage
+// ID) and re-queues them, with their annotations.
 func (o *Orchestrator) processEvictedProtosessions(
 	ctx context.Context,
+	getReqs []*GetProtoSessionHitsRequest,
 	getResps []*GetProtoSessionHitsResponse,
 	protosessionsForEviction map[hits.ClientID][]*hits.Hit,
 ) ProtosessionError {
-	for _, response := range getResps {
+	for i, response := range getResps {
 		if response.Err != nil {
 			return NewErrorCausingTaskRetry(response.Err)
 		}
-		for _, hit := range response.Hits {
-			protosessionsForEviction[hit.AuthoritativeClientID] = append(
-				protosessionsForEviction[hit.AuthoritativeClientID], hit,
-			)
-		}
+		storageID := getReqs[i].ProtoSessionID
+		protosessionsForEviction[storageID] = append(protosessionsForEviction[storageID], response.Hits...)
 	}
 
 	allHitsToBeRequeued := make([]*hits.Hit, 0)

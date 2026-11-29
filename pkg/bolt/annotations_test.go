@@ -78,9 +78,14 @@ func (f *annotationFixture) attach(
 	eventBuckets []int64,
 	annotations ...*hits.Hit,
 ) []bool {
-	responses := f.backend.AttachAnnotations(context.Background(), []*protosessions.AttachAnnotationsRequest{{
-		ProtoSessionID: id, Annotations: annotations, EventBuckets: eventBuckets, NowBucket: nowBucket,
-	}})
+	toAttach := make([]*protosessions.AnnotationToAttach, len(annotations))
+	for i, annotation := range annotations {
+		toAttach[i] = &protosessions.AnnotationToAttach{
+			Hit: annotation, RequireOpenAfterBucket: max(nowBucket, eventBuckets[i]),
+		}
+	}
+	responses, _, _ := f.backend.HandleBatch(context.Background(),
+		[]*protosessions.AppendHitsToProtoSessionRequest{{ProtoSessionID: id, Annotations: toAttach}}, nil, nil)
 	require.NoError(f.t, responses[0].Err)
 	return responses[0].Attached
 }
@@ -142,7 +147,7 @@ func ids(hitList []*hits.Hit) []string {
 	return out
 }
 
-func TestAttachAnnotationsToOpenSession(t *testing.T) {
+func TestAttachingAnnotationsToOpenSession(t *testing.T) {
 	// given
 	f := newAnnotationFixture(t)
 	f.openSession(sessionID, 10)
@@ -155,7 +160,7 @@ func TestAttachAnnotationsToOpenSession(t *testing.T) {
 	assert.ElementsMatch(t, []string{"a1", "a2"}, ids(f.snapshotAnnotations(sessionID)))
 }
 
-func TestAttachAnnotationsRefusesSessionsThatAreNotOpen(t *testing.T) {
+func TestAttachingAnnotationsRefusesSessionsThatAreNotOpen(t *testing.T) {
 	testCases := []struct {
 		name      string
 		prepare   func(f *annotationFixture)
@@ -186,7 +191,7 @@ func TestAttachAnnotationsRefusesSessionsThatAreNotOpen(t *testing.T) {
 	}
 }
 
-func TestAttachAnnotationsRefusesAnnotationsAfterTheSessionDeadline(t *testing.T) {
+func TestAttachingAnnotationsRefusesAnnotationsAfterTheSessionDeadline(t *testing.T) {
 	// given: the session closes in bucket 10; one annotation happened in bucket 10
 	f := newAnnotationFixture(t)
 	f.openSession(sessionID, 10)
@@ -199,7 +204,7 @@ func TestAttachAnnotationsRefusesAnnotationsAfterTheSessionDeadline(t *testing.T
 	assert.Equal(t, []string{"in-time"}, ids(f.snapshotAnnotations(sessionID)))
 }
 
-func TestAttachAnnotationsDoesNotMoveTheSessionDeadline(t *testing.T) {
+func TestAttachingAnnotationsDoesNotMoveTheSessionDeadline(t *testing.T) {
 	// given
 	f := newAnnotationFixture(t)
 	f.openSession(sessionID, 10)
@@ -215,7 +220,7 @@ func TestAttachAnnotationsDoesNotMoveTheSessionDeadline(t *testing.T) {
 	assert.Equal(t, []string{"ordinary-session-1"}, ids(responses[0].ProtoSessions[0]))
 }
 
-func TestAttachAnnotationsIsIdempotentAndBounded(t *testing.T) {
+func TestAttachingAnnotationsIsIdempotentAndBounded(t *testing.T) {
 	// given
 	f := newAnnotationFixture(t)
 	f.openSession(sessionID, 10)
@@ -244,7 +249,7 @@ func TestAttachAnnotationsIsIdempotentAndBounded(t *testing.T) {
 	assert.Len(t, f.snapshotAnnotations(sessionID), protosessions.MaxAnnotationsPerProtoSession)
 }
 
-func TestAttachAnnotationsRespectsTheByteLimit(t *testing.T) {
+func TestAttachingAnnotationsRespectsTheByteLimit(t *testing.T) {
 	// given
 	f := newAnnotationFixture(t)
 	f.openSession(sessionID, 10)
@@ -360,35 +365,44 @@ func TestRemovingASessionRemovesItsAnnotations(t *testing.T) {
 	assert.Equal(t, []string{"a2"}, ids(f.snapshotAnnotations(sessionID)))
 }
 
-func TestLookupIdentifierOwnersIsReadOnly(t *testing.T) {
-	// given: one identifier registered by an ordinary hit
+func TestAReadOnlyIdentifierRequestReportsTheOwnerAndRegistersNothing(t *testing.T) {
+	// given: stamp-1 registered by "owner"; stamp-2 unregistered
 	f := newAnnotationFixture(t)
-	owner := hits.New()
-	owner.AuthoritativeClientID = "owner"
+	client := func(id hits.ClientID) *hits.Hit {
+		h := hits.New()
+		h.AuthoritativeClientID = id
+		return h
+	}
 	stamp := func(*hits.Hit) string { return "stamp-1" }
 	other := func(*hits.Hit) string { return "stamp-2" }
 	f.backend.GetIdentifierConflicts(context.Background(), []*protosessions.IdentifierConflictRequest{
-		protosessions.NewIdentifierConflictRequest(owner, "session_stamp", stamp),
+		protosessions.NewIdentifierConflictRequest(client("owner"), "session_stamp", stamp),
 	})
-	visitor := annotation("a1")
-	visitor.AuthoritativeClientID = "visitor"
+	readOnly := func(id hits.ClientID, extract func(*hits.Hit) string) *protosessions.IdentifierConflictRequest {
+		request := protosessions.NewIdentifierConflictRequest(client(id), "session_stamp", extract)
+		request.ReadOnly = true
+		return request
+	}
 
 	// when
-	found := f.backend.LookupIdentifierOwners(context.Background(), []*protosessions.IdentifierConflictRequest{
-		protosessions.NewIdentifierConflictRequest(visitor, "session_stamp", stamp),
-		protosessions.NewIdentifierConflictRequest(visitor, "session_stamp", other),
+	responses := f.backend.GetIdentifierConflicts(context.Background(), []*protosessions.IdentifierConflictRequest{
+		readOnly("visitor", other), readOnly("owner", stamp), readOnly("visitor", stamp),
 	})
 
-	// then
-	assert.Equal(t, &protosessions.LookupIdentifierOwnerResponse{Owner: "owner", Found: true}, found[0])
-	assert.Equal(t, &protosessions.LookupIdentifierOwnerResponse{}, found[1])
-	// Had the lookup registered stamp-2 for the visitor, another client would now conflict.
-	third := hits.New()
-	third.AuthoritativeClientID = "third"
+	// then: unregistered, owned by the requester, owned by another client
+	assert.Equal(t, hits.ClientID(""), responses[0].Owner)
+	assert.False(t, responses[0].HasConflict)
+	assert.Equal(t, hits.ClientID("owner"), responses[1].Owner)
+	assert.False(t, responses[1].HasConflict)
+	assert.True(t, responses[2].HasConflict)
+	assert.Equal(t, hits.ClientID("owner"), responses[2].Owner)
+	assert.Equal(t, hits.ClientID("owner"), responses[2].ConflictsWith)
+	// Had the read registered stamp-2 for the visitor, another client would now conflict.
 	conflicts := f.backend.GetIdentifierConflicts(context.Background(), []*protosessions.IdentifierConflictRequest{
-		protosessions.NewIdentifierConflictRequest(third, "session_stamp", other),
+		protosessions.NewIdentifierConflictRequest(client("third"), "session_stamp", other),
 	})
-	assert.False(t, conflicts[0].HasConflict, "the lookup must not have registered stamp-2")
+	assert.False(t, conflicts[0].HasConflict, "the read must not have registered stamp-2")
+	assert.Equal(t, hits.ClientID("third"), conflicts[0].Owner, "a registering request reports itself as owner")
 }
 
 // populated is an annotation as the receiver produces it: body, parsed params and metadata.
@@ -409,7 +423,7 @@ func populated(id, payload string) *hits.Hit {
 	return hit
 }
 
-func TestAttachAnnotationsDeduplicatesRetriesWhateverTheEncoder(t *testing.T) {
+func TestAttachingAnnotationsDeduplicatesRetriesWhateverTheEncoder(t *testing.T) {
 	type codec struct {
 		encoder encoding.EncoderFunc
 		decoder encoding.DecoderFunc
@@ -436,7 +450,7 @@ func TestAttachAnnotationsDeduplicatesRetriesWhateverTheEncoder(t *testing.T) {
 	}
 }
 
-func TestAttachAnnotationsStoresPayloadsLargerThanABoltKey(t *testing.T) {
+func TestAttachingAnnotationsStoresPayloadsLargerThanABoltKey(t *testing.T) {
 	// given: an annotation whose encoded form exceeds Bolt's key limit but fits the budget
 	f := newAnnotationFixture(t)
 	f.openSession(sessionID, 10)
@@ -457,7 +471,7 @@ func TestAttachAnnotationsStoresPayloadsLargerThanABoltKey(t *testing.T) {
 	assert.Equal(t, snapshot, stored[0].Request.QueryParams.Get("_bsb"))
 }
 
-func TestAttachAnnotationsDropsHitsWithoutAUsableID(t *testing.T) {
+func TestAttachingAnnotationsDropsHitsWithoutAUsableID(t *testing.T) {
 	// given
 	f := newAnnotationFixture(t)
 	f.openSession(sessionID, 10)
@@ -530,4 +544,142 @@ func TestAnUnreadableAnnotationIsOmittedAndTheSessionStillCloses(t *testing.T) {
 	assert.Equal(t, []string{"a2"}, ids(snapshot.Annotations[sessionID]))
 	f.cleanup(sessionID)
 	assert.Equal(t, 0, f.countKeys(annotationsBucket))
+}
+
+func identifierRequest(id hits.ClientID, readOnly bool) *protosessions.IdentifierConflictRequest {
+	h := hits.New()
+	h.AuthoritativeClientID = id
+	request := protosessions.NewIdentifierConflictRequest(h, "session_stamp", func(*hits.Hit) string { return "stamp-1" })
+	request.ReadOnly = readOnly
+	return request
+}
+
+func TestReadOnlyAndRegisteringRequestsAreNotMergedByDeduplication(t *testing.T) {
+	// given: an unregistered identifier, behind the deduplicating wrapper
+	f := newAnnotationFixture(t)
+	backend := protosessions.NewDeduplicatingBatchedIOBackend(f.backend)
+
+	// when: read, register and read again for the same client, in one call
+	responses := backend.GetIdentifierConflicts(context.Background(), []*protosessions.IdentifierConflictRequest{
+		identifierRequest("a", true), identifierRequest("a", false), identifierRequest("a", true),
+	})
+
+	// then: each in order - no owner yet, then registered, then the registered owner
+	require.Len(t, responses, 3)
+	assert.Equal(t, []hits.ClientID{"", "a", "a"},
+		[]hits.ClientID{responses[0].Owner, responses[1].Owner, responses[2].Owner})
+}
+
+func TestTwoReadOnlyRequestsAreDeduplicatedAndRegisterNothing(t *testing.T) {
+	// given
+	f := newAnnotationFixture(t)
+	backend := protosessions.NewDeduplicatingBatchedIOBackend(f.backend)
+
+	// when
+	responses := backend.GetIdentifierConflicts(context.Background(), []*protosessions.IdentifierConflictRequest{
+		identifierRequest("a", true), identifierRequest("a", true),
+	})
+
+	// then
+	assert.Equal(t, hits.ClientID(""), responses[0].Owner)
+	assert.Equal(t, hits.ClientID(""), responses[1].Owner)
+	assert.Equal(t, 0, f.countKeys(identifiersBucket))
+}
+
+func TestEachAnnotationKeepsItsOwnDeadlineThroughDeduplication(t *testing.T) {
+	// given: a session closing in bucket 10, behind the deduplicating wrapper
+	f := newAnnotationFixture(t)
+	f.openSession(sessionID, 10)
+	backend := protosessions.NewDeduplicatingBatchedIOBackend(f.backend)
+	request := func(id string, openAfter int64) *protosessions.AppendHitsToProtoSessionRequest {
+		return &protosessions.AppendHitsToProtoSessionRequest{
+			ProtoSessionID: sessionID,
+			Annotations:    []*protosessions.AnnotationToAttach{{Hit: annotation(id), RequireOpenAfterBucket: openAfter}},
+		}
+	}
+
+	// when: two requests for the same session, merged by the wrapper
+	responses, _, _ := backend.HandleBatch(context.Background(),
+		[]*protosessions.AppendHitsToProtoSessionRequest{request("in-time", 5), request("too-late", 12)}, nil, nil)
+
+	// then
+	require.NoError(t, responses[0].Err)
+	assert.Equal(t, []bool{true}, responses[0].Attached)
+	assert.Equal(t, []bool{false}, responses[1].Attached)
+	assert.Equal(t, []string{"in-time"}, ids(f.snapshot(10).Annotations[sessionID]))
+}
+
+func TestAnAnnotationAttachesToASessionOpenedInTheSameBatch(t *testing.T) {
+	// given
+	f := newAnnotationFixture(t)
+	pageView := hits.New()
+	pageView.ID = "page-view"
+
+	// when: the page view opens the session, the annotation attaches, in one transaction
+	responses, _, marks := f.backend.HandleBatch(context.Background(),
+		[]*protosessions.AppendHitsToProtoSessionRequest{
+			protosessions.NewAppendHitsToProtoSessionRequest(sessionID, []*hits.Hit{pageView}),
+			{ProtoSessionID: sessionID, Annotations: []*protosessions.AnnotationToAttach{
+				{Hit: annotation("note"), RequireOpenAfterBucket: 5},
+			}},
+		},
+		nil,
+		[]*protosessions.MarkProtoSessionClosingForGivenBucketRequest{
+			protosessions.NewMarkProtoSessionClosingForGivenBucketRequest(sessionID, 10),
+		},
+	)
+
+	// then
+	require.NoError(t, marks[0].Err)
+	assert.Equal(t, []bool{true}, responses[1].Attached)
+	snapshot := f.snapshot(10)
+	require.Len(t, snapshot.ProtoSessions, 1)
+	assert.Equal(t, []string{"page-view"}, ids(snapshot.ProtoSessions[0]))
+	assert.Equal(t, []string{"note"}, ids(snapshot.Annotations[sessionID]))
+}
+
+func TestAnAnnotationForAnUnknownSessionCreatesNothing(t *testing.T) {
+	// given
+	f := newAnnotationFixture(t)
+
+	// when
+	responses, _, _ := f.backend.HandleBatch(context.Background(),
+		[]*protosessions.AppendHitsToProtoSessionRequest{{ProtoSessionID: sessionID,
+			Annotations: []*protosessions.AnnotationToAttach{{Hit: annotation("note"), RequireOpenAfterBucket: 5}},
+		}}, nil, nil)
+
+	// then
+	require.NoError(t, responses[0].Err)
+	assert.Equal(t, []bool{false}, responses[0].Attached)
+	assert.Equal(t, 0, f.countKeys(protoSessionsBucket))
+	assert.Equal(t, 0, f.countKeys(sessionToBucketMapBucket))
+	assert.Equal(t, 0, f.countKeys(annotationsBucket))
+}
+
+func TestARolledBackBatchReportsNoAttachedAnnotation(t *testing.T) {
+	// given: an open session, and a transaction that fails after the annotation was written
+	f := newAnnotationFixture(t)
+	f.openSession(sessionID, 10)
+	failure := fmt.Errorf("commit refused")
+	var stored []byte
+	f.backend.beforeCommit = func(tx *bolt.Tx) error {
+		if b := tx.Bucket([]byte(annotationsBucket)).Bucket(f.backend.annotationsKey(sessionID)); b != nil {
+			stored = append([]byte(nil), b.Get([]byte("note"))...)
+		}
+		return failure
+	}
+
+	// when
+	responses, _, _ := f.backend.HandleBatch(context.Background(),
+		[]*protosessions.AppendHitsToProtoSessionRequest{{ProtoSessionID: sessionID,
+			Annotations: []*protosessions.AnnotationToAttach{{Hit: annotation("note"), RequireOpenAfterBucket: 5}},
+		}}, nil, nil)
+	f.backend.beforeCommit = nil
+
+	// then: the attach ran in the transaction, but the caller gets the error and no success, and
+	// nothing was stored
+	require.NotEmpty(t, stored, "the annotation was written before the rollback")
+	require.ErrorIs(t, responses[0].Err, failure)
+	assert.Equal(t, []bool{false}, responses[0].Attached)
+	assert.Empty(t, f.snapshot(10).Annotations[sessionID])
 }

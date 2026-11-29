@@ -57,7 +57,11 @@ func (t *TestBatchedIOBackend) HandleBatch(
 ) {
 	appendResponses := make([]*AppendHitsToProtoSessionResponse, len(appendHitsRequests))
 	for i, req := range appendHitsRequests {
-		appendResponses[i] = t.appendHitsHandler(req)
+		response := *t.appendHitsHandler(req)
+		if response.Attached == nil {
+			response.Attached = make([]bool, len(req.Annotations)) // attaches nothing by default
+		}
+		appendResponses[i] = &response
 	}
 
 	getResponses := make([]*GetProtoSessionHitsResponse, len(getProtoSessionHitsRequests))

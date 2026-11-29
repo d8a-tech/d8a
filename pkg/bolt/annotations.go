@@ -2,7 +2,6 @@ package bolt
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"fmt"
 
@@ -25,8 +24,6 @@ const (
 	maxAnnotationIDBytes = 128
 )
 
-var _ protosessions.AnnotationBackend = (*boltBatchedIOBackend)(nil)
-
 func (b *boltBatchedIOBackend) annotationsKey(clientID hits.ClientID) []byte {
 	return []byte(fmt.Sprintf("sessions.annotations.%s", clientID))
 }
@@ -43,112 +40,58 @@ func ensureAnnotationBuckets(tx *bolt.Tx) error {
 	return err
 }
 
-// LookupIdentifierOwners reads identifier owners without registering anything.
-func (b *boltBatchedIOBackend) LookupIdentifierOwners(
-	_ context.Context,
-	requests []*protosessions.IdentifierConflictRequest,
-) []*protosessions.LookupIdentifierOwnerResponse {
-	responses := make([]*protosessions.LookupIdentifierOwnerResponse, len(requests))
-	err := b.db.View(func(tx *bolt.Tx) error {
-		bucket := tx.Bucket([]byte(identifiersBucket))
-		for i, request := range requests {
-			owner := bucket.Get(b.identifierKey(request.IdentifierType, request.ExtractIdentifier, request.Hit))
-			if owner == nil {
-				responses[i] = &protosessions.LookupIdentifierOwnerResponse{}
-				continue
-			}
-			responses[i] = &protosessions.LookupIdentifierOwnerResponse{Owner: hits.ClientID(owner), Found: true}
-		}
-		return nil
-	})
-	if err != nil {
-		for i := range responses {
-			if responses[i] == nil {
-				responses[i] = &protosessions.LookupIdentifierOwnerResponse{Err: err}
-			}
-		}
-	}
-	return responses
-}
-
-// AttachAnnotations stores annotations on open proto-sessions, in one transaction. The
-// closing bucket is read from the persisted session-to-bucket map, the source of truth that
-// marks and cleanups also write in their transactions.
-func (b *boltBatchedIOBackend) AttachAnnotations(
-	_ context.Context,
-	requests []*protosessions.AttachAnnotationsRequest,
-) []*protosessions.AttachAnnotationsResponse {
-	responses := make([]*protosessions.AttachAnnotationsResponse, len(requests))
-	encoded := make([][][]byte, len(requests))
+// processAttachRequests attaches each append request's annotations to its proto-session if it is
+// still open. The closing bucket is read from the persisted session-to-bucket map, including the
+// marks of this transaction.
+func (b *boltBatchedIOBackend) processAttachRequests(
+	mapBucket, annotationsRoot *bolt.Bucket,
+	requests []*protosessions.AppendHitsToProtoSessionRequest,
+	encoded []encodedAppend,
+	responses []*protosessions.AppendHitsToProtoSessionResponse,
+	outcomes *appendOutcomes,
+) {
 	for i, request := range requests {
-		payload, err := b.encodeHits(request.Annotations)
-		if err != nil {
-			responses[i] = &protosessions.AttachAnnotationsResponse{Err: err}
+		if responses[i] != nil || outcomes.errs[i] != nil || len(request.Annotations) == 0 {
 			continue
 		}
-		encoded[i] = payload
+		outcomes.attached[i], outcomes.errs[i] = b.attach(mapBucket, annotationsRoot, request, encoded[i].annotations)
 	}
-
-	err := b.db.Update(func(tx *bolt.Tx) error {
-		if err := ensureAnnotationBuckets(tx); err != nil {
-			return err
-		}
-		mapBucket := tx.Bucket([]byte(sessionToBucketMapBucket))
-		annotations := tx.Bucket([]byte(annotationsBucket))
-		for i, request := range requests {
-			if responses[i] != nil {
-				continue
-			}
-			attached, err := b.attach(mapBucket, annotations, request, encoded[i])
-			responses[i] = &protosessions.AttachAnnotationsResponse{Attached: attached, Err: err}
-		}
-		return nil
-	})
-	if err != nil {
-		for i, request := range requests {
-			if responses[i] == nil || responses[i].Err == nil {
-				responses[i] = &protosessions.AttachAnnotationsResponse{
-					Attached: make([]bool, len(request.Annotations)),
-					Err:      err,
-				}
-			}
-		}
-	}
-	return responses
 }
 
 func (b *boltBatchedIOBackend) attach(
-	mapBucket, annotations *bolt.Bucket,
-	request *protosessions.AttachAnnotationsRequest,
+	mapBucket, annotationsRoot *bolt.Bucket,
+	request *protosessions.AppendHitsToProtoSessionRequest,
 	encoded [][]byte,
 ) ([]bool, error) {
 	attached := make([]bool, len(request.Annotations))
-	sessionID := []byte(request.ProtoSessionID)
-	closing := mapBucket.Get(sessionID)
+	closing := mapBucket.Get([]byte(request.ProtoSessionID))
 	if closing == nil {
 		return attached, nil
 	}
 	closingBucket := int64(binary.BigEndian.Uint64(closing)) //nolint:gosec // bucket IDs are always positive
-	if closingBucket <= request.NowBucket {
-		return attached, nil
-	}
-	stored, err := annotations.CreateBucketIfNotExists(b.annotationsKey(request.ProtoSessionID))
-	if err != nil {
-		return attached, err
-	}
+	stored := annotationsRoot.Bucket(b.annotationsKey(request.ProtoSessionID))
 	count, size := 0, 0
-	if err := stored.ForEach(func(_, v []byte) error {
-		count++
-		size += len(v)
-		return nil
-	}); err != nil {
-		return attached, err
+	if stored != nil {
+		if err := stored.ForEach(func(_, v []byte) error {
+			count++
+			size += len(v)
+			return nil
+		}); err != nil {
+			return attached, err
+		}
 	}
 	for j, annotation := range encoded {
-		id := request.Annotations[j].ID
-		// Not attachable, whatever is retried: no or oversized ID, or past the session deadline.
-		if id == "" || len(id) > maxAnnotationIDBytes || closingBucket <= request.EventBuckets[j] {
+		toAttach := request.Annotations[j]
+		id := toAttach.Hit.ID
+		// Not attachable, whatever is retried: no or oversized ID, or the session closes first.
+		if id == "" || len(id) > maxAnnotationIDBytes || closingBucket <= toAttach.RequireOpenAfterBucket {
 			continue
+		}
+		if stored == nil {
+			var err error
+			if stored, err = annotationsRoot.CreateBucketIfNotExists(b.annotationsKey(request.ProtoSessionID)); err != nil {
+				return attached, err
+			}
 		}
 		if stored.Get([]byte(id)) != nil {
 			attached[j] = true // the same annotation, e.g. from a retried task
@@ -188,30 +131,34 @@ func (b *boltBatchedIOBackend) copyAnnotations(
 	return nil
 }
 
-// decodeAnnotations decodes the annotations read in a bucket snapshot. An unreadable annotation
-// is reported and omitted: annotations only enrich sessions, so one must never fail the closing
-// of ordinary sessions. Its stored value is deleted with the session.
+// decodeAnnotations decodes the annotations read in a bucket snapshot (see decodeAnnotationValues).
 func (b *boltBatchedIOBackend) decodeAnnotations(
 	encoded map[hits.ClientID][][]byte,
 ) map[hits.ClientID][]*hits.Hit {
 	decoded := make(map[hits.ClientID][]*hits.Hit, len(encoded))
 	for sessionID, values := range encoded {
-		annotations := make([]*hits.Hit, 0, len(values))
-		for _, value := range values {
-			var annotation *hits.Hit
-			if err := b.decoder(bytes.NewBuffer(value), &annotation); err != nil {
-				logrus.WithError(err).WithField("session", sessionID).
-					Warn("omitting an unreadable annotation")
-				continue
-			}
-			if annotation == nil {
-				continue
-			}
-			annotations = append(annotations, annotation)
-		}
-		decoded[sessionID] = annotations
+		decoded[sessionID] = b.decodeAnnotationValues(sessionID, values)
 	}
 	return decoded
+}
+
+// decodeAnnotationValues decodes a proto-session's stored annotations. An unreadable annotation
+// is reported and omitted: annotations only enrich sessions, so one must never fail the closing
+// or eviction of ordinary sessions. Its stored value is deleted with the session.
+func (b *boltBatchedIOBackend) decodeAnnotationValues(sessionID hits.ClientID, values [][]byte) []*hits.Hit {
+	annotations := make([]*hits.Hit, 0, len(values))
+	for _, value := range values {
+		var annotation *hits.Hit
+		if err := b.decoder(bytes.NewBuffer(value), &annotation); err != nil {
+			logrus.WithError(err).WithField("session", sessionID).Warn("omitting an unreadable annotation")
+			continue
+		}
+		if annotation == nil {
+			continue
+		}
+		annotations = append(annotations, annotation)
+	}
+	return annotations
 }
 
 // removeAnnotationState deletes a proto-session's annotations, with its hits.

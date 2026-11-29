@@ -27,6 +27,10 @@ type boltBatchedIOBackend struct {
 
 	sessionToBucketMu            sync.RWMutex
 	lastBucketsForSessionIDCache map[hits.ClientID]int64
+
+	// beforeCommit, when set (tests only), runs at the end of HandleBatch's transaction; an
+	// error rolls the transaction back.
+	beforeCommit func(*bolt.Tx) error
 }
 
 // NewBatchedProtosessionsIOBackend creates a BatchedIOBackend using BoltDB with single-transaction batching
@@ -90,38 +94,26 @@ func (b *boltBatchedIOBackend) bucketKey(bucketID int64) []byte {
 	return []byte(fmt.Sprintf("sessions.buckets.%d", bucketID))
 }
 
-// GetIdentifierConflicts processes all requests in a single transaction
+// GetIdentifierConflicts processes all requests in order, in a single transaction. A read-only
+// call uses a read transaction.
 func (b *boltBatchedIOBackend) GetIdentifierConflicts(
 	_ context.Context,
 	requests []*protosessions.IdentifierConflictRequest,
 ) []*protosessions.IdentifierConflictResponse {
 	results := make([]*protosessions.IdentifierConflictResponse, len(requests))
+	readOnly := true
+	for _, request := range requests {
+		readOnly = readOnly && request.ReadOnly
+	}
+	run := b.db.Update
+	if readOnly {
+		run = b.db.View
+	}
 
-	err := b.db.Update(func(tx *bolt.Tx) error {
+	err := run(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(identifiersBucket))
-
 		for i, request := range requests {
-			key := b.identifierKey(request.IdentifierType, request.ExtractIdentifier, request.Hit)
-			existingValue := bucket.Get(key)
-
-			if existingValue == nil {
-				// Key doesn't exist, register it
-				if err := bucket.Put(key, []byte(request.Hit.AuthoritativeClientID)); err != nil {
-					results[i] = protosessions.NewIdentifierConflictResponse(request, err, false, "")
-					continue
-				}
-				results[i] = protosessions.NewIdentifierConflictResponse(request, nil, false, "")
-			} else {
-				// Key exists, check if it's the same client
-				existingClient := string(existingValue)
-				if existingClient == string(request.Hit.AuthoritativeClientID) {
-					// Same client, no conflict
-					results[i] = protosessions.NewIdentifierConflictResponse(request, nil, false, "")
-				} else {
-					// Different client, conflict
-					results[i] = protosessions.NewIdentifierConflictResponse(request, nil, true, hits.ClientID(existingClient))
-				}
-			}
+			results[i] = b.checkIdentifier(bucket, request)
 		}
 		return nil
 	})
@@ -129,7 +121,7 @@ func (b *boltBatchedIOBackend) GetIdentifierConflicts(
 	if err != nil {
 		// If transaction failed, mark all as errors
 		for i, request := range requests {
-			if results[i] == nil {
+			if results[i] == nil || results[i].Err == nil {
 				results[i] = protosessions.NewIdentifierConflictResponse(request, err, false, "")
 			}
 		}
@@ -138,7 +130,41 @@ func (b *boltBatchedIOBackend) GetIdentifierConflicts(
 	return results
 }
 
-// HandleBatch processes append, get, and mark operations in a single transaction
+// checkIdentifier reports the identifier's owner, registering the requester when it is
+// unregistered and the request isn't read-only.
+func (b *boltBatchedIOBackend) checkIdentifier(
+	bucket *bolt.Bucket,
+	request *protosessions.IdentifierConflictRequest,
+) *protosessions.IdentifierConflictResponse {
+	key := b.identifierKey(request.IdentifierType, request.ExtractIdentifier, request.Hit)
+	requester := request.Hit.AuthoritativeClientID
+	existing := bucket.Get(key)
+	if existing == nil {
+		if request.ReadOnly {
+			return protosessions.NewIdentifierConflictResponse(request, nil, false, "")
+		}
+		if err := bucket.Put(key, []byte(requester)); err != nil {
+			return protosessions.NewIdentifierConflictResponse(request, err, false, "")
+		}
+		response := protosessions.NewIdentifierConflictResponse(request, nil, false, "")
+		response.Owner = requester
+		return response
+	}
+	owner := hits.ClientID(existing)
+	var response *protosessions.IdentifierConflictResponse
+	if owner == requester {
+		response = protosessions.NewIdentifierConflictResponse(request, nil, false, "")
+	} else {
+		response = protosessions.NewIdentifierConflictResponse(request, nil, true, owner)
+	}
+	response.Owner = owner
+	return response
+}
+
+// HandleBatch processes append, mark, attach and get operations in a single transaction, in that
+// order: ordinary hits are appended and closing buckets marked first, so an annotation attaches
+// to a proto-session opened in the same batch; gets run last, so evicting a proto-session carries
+// annotations attached in this batch. Attached results are published only after the commit.
 func (b *boltBatchedIOBackend) HandleBatch(
 	_ context.Context,
 	appendHitsRequests []*protosessions.AppendHitsToProtoSessionRequest,
@@ -153,30 +179,37 @@ func (b *boltBatchedIOBackend) HandleBatch(
 	getResponses := make([]*protosessions.GetProtoSessionHitsResponse, len(getProtoSessionHitsRequests))
 	markReqs := markProtoSessionClosingForGivenBucketRequests
 	markResponses := make([]*protosessions.MarkProtoSessionClosingForGivenBucketResponse, len(markReqs))
-	encodedAppendPayloads := make([][][]byte, len(appendHitsRequests))
-	encodedGetPayloads := make([][][]byte, len(getProtoSessionHitsRequests))
+	encoded := b.preEncodeAppendRequests(appendHitsRequests, appendResponses)
+	appended := newAppendOutcomes(len(appendHitsRequests))
+	gets := newGetPayloads(len(getProtoSessionHitsRequests))
 	mapUpdates := make(map[hits.ClientID]int64)
-
-	b.preEncodeAppendRequests(appendHitsRequests, appendResponses, encodedAppendPayloads)
 
 	err := b.db.Update(func(tx *bolt.Tx) error {
 		sessionsBucket := tx.Bucket([]byte(protoSessionsBucket))
 		bucketsBucket := tx.Bucket([]byte(timingWheelBucketsBucket))
 		mapBucket := tx.Bucket([]byte(sessionToBucketMapBucket))
+		annotationsRoot, err := tx.CreateBucketIfNotExists([]byte(annotationsBucket))
+		if err != nil {
+			return err
+		}
 
-		b.processAppendRequests(sessionsBucket, appendHitsRequests, encodedAppendPayloads, appendResponses)
-		b.processGetRequests(sessionsBucket, getProtoSessionHitsRequests, getResponses, encodedGetPayloads)
+		b.processAppendRequests(sessionsBucket, appendHitsRequests, encoded, appendResponses, appended)
 		b.processMarkRequests(bucketsBucket, mapBucket, markReqs, markResponses, mapUpdates)
+		b.processAttachRequests(mapBucket, annotationsRoot, appendHitsRequests, encoded, appendResponses, appended)
+		b.processGetRequests(sessionsBucket, annotationsRoot, getProtoSessionHitsRequests, getResponses, gets)
 
+		if b.beforeCommit != nil {
+			return b.beforeCommit(tx)
+		}
 		return nil
 	})
 
+	b.publishAppendResponses(appendHitsRequests, appendResponses, appended, err)
 	if err != nil {
-		fillNilAppendResponses(appendResponses, err)
 		fillNilGetResponses(getResponses, err)
 		fillNilMarkResponses(markResponses, err)
 	} else {
-		b.decodeGetResponses(encodedGetPayloads, getResponses)
+		b.decodeGetResponses(getProtoSessionHitsRequests, gets, getResponses)
 
 		// Apply map updates after successful transaction
 		b.sessionToBucketMu.Lock()
@@ -189,40 +222,104 @@ func (b *boltBatchedIOBackend) HandleBatch(
 	return appendResponses, getResponses, markResponses
 }
 
+// encodedAppend holds an append request's encoded hits and annotations.
+type encodedAppend struct {
+	hits        [][]byte
+	annotations [][]byte
+}
+
+// appendOutcomes collects, inside the transaction, each append request's error and attached
+// annotations; they are published only after the commit.
+type appendOutcomes struct {
+	errs     []error
+	attached [][]bool
+}
+
+func newAppendOutcomes(n int) *appendOutcomes {
+	return &appendOutcomes{errs: make([]error, n), attached: make([][]bool, n)}
+}
+
+// getPayloads collects, inside the transaction, each get request's encoded hits and annotations.
+type getPayloads struct {
+	hits        [][][]byte
+	annotations [][][]byte
+}
+
+func newGetPayloads(n int) *getPayloads {
+	return &getPayloads{hits: make([][][]byte, n), annotations: make([][][]byte, n)}
+}
+
+// preEncodeAppendRequests encodes hits and annotations before the transaction; a request that
+// fails to encode gets its response right away.
 func (b *boltBatchedIOBackend) preEncodeAppendRequests(
 	requests []*protosessions.AppendHitsToProtoSessionRequest,
 	responses []*protosessions.AppendHitsToProtoSessionResponse,
-	encodedPayloads [][][]byte,
-) {
+) []encodedAppend {
+	encoded := make([]encodedAppend, len(requests))
 	for i, request := range requests {
 		encodedHits, err := b.encodeHits(request.Hits)
+		if err == nil {
+			annotationHits := make([]*hits.Hit, len(request.Annotations))
+			for j, annotation := range request.Annotations {
+				annotationHits[j] = annotation.Hit
+			}
+			encoded[i].annotations, err = b.encodeHits(annotationHits)
+		}
 		if err != nil {
-			responses[i] = protosessions.NewAppendHitsToProtoSessionResponse(err)
+			responses[i] = &protosessions.AppendHitsToProtoSessionResponse{
+				Err: err, Attached: make([]bool, len(request.Annotations)),
+			}
 			continue
 		}
-		encodedPayloads[i] = encodedHits
+		encoded[i].hits = encodedHits
 	}
+	return encoded
 }
 
+// processAppendRequests appends ordinary hits. A request without hits creates nothing.
 func (b *boltBatchedIOBackend) processAppendRequests(
 	sessionsBucket *bolt.Bucket,
 	requests []*protosessions.AppendHitsToProtoSessionRequest,
-	encodedPayloads [][][]byte,
+	encoded []encodedAppend,
 	responses []*protosessions.AppendHitsToProtoSessionResponse,
+	outcomes *appendOutcomes,
+) {
+	for i, request := range requests {
+		if responses[i] != nil || len(request.Hits) == 0 {
+			continue
+		}
+		keyBucket, err := sessionsBucket.CreateBucketIfNotExists(b.protoSessionKey(request.ProtoSessionID))
+		if err != nil {
+			outcomes.errs[i] = err
+			continue
+		}
+		outcomes.errs[i] = b.appendEncodedHitsToBucket(keyBucket, encoded[i].hits)
+	}
+}
+
+// publishAppendResponses sets the append responses after the transaction. When it failed or was
+// rolled back, every request that was in it gets the error and no attached annotation.
+func (b *boltBatchedIOBackend) publishAppendResponses(
+	requests []*protosessions.AppendHitsToProtoSessionRequest,
+	responses []*protosessions.AppendHitsToProtoSessionResponse,
+	outcomes *appendOutcomes,
+	txErr error,
 ) {
 	for i, request := range requests {
 		if responses[i] != nil {
+			continue // failed before the transaction
+		}
+		if txErr != nil {
+			responses[i] = &protosessions.AppendHitsToProtoSessionResponse{
+				Err: txErr, Attached: make([]bool, len(request.Annotations)),
+			}
 			continue
 		}
-		key := b.protoSessionKey(request.ProtoSessionID)
-		keyBucket, err := sessionsBucket.CreateBucketIfNotExists(key)
-		if err != nil {
-			responses[i] = protosessions.NewAppendHitsToProtoSessionResponse(err)
-			continue
+		attached := outcomes.attached[i]
+		if attached == nil {
+			attached = make([]bool, len(request.Annotations))
 		}
-		responses[i] = protosessions.NewAppendHitsToProtoSessionResponse(
-			b.appendEncodedHitsToBucket(keyBucket, encodedPayloads[i]),
-		)
+		responses[i] = &protosessions.AppendHitsToProtoSessionResponse{Err: outcomes.errs[i], Attached: attached}
 	}
 }
 
@@ -250,17 +347,22 @@ func (b *boltBatchedIOBackend) appendEncodedHitsToBucket(bucket *bolt.Bucket, en
 	return nil
 }
 
+// processGetRequests copies a proto-session's hits and attached annotations.
 func (b *boltBatchedIOBackend) processGetRequests(
-	sessionsBucket *bolt.Bucket,
+	sessionsBucket, annotationsRoot *bolt.Bucket,
 	requests []*protosessions.GetProtoSessionHitsRequest,
 	responses []*protosessions.GetProtoSessionHitsResponse,
-	encodedPayloads [][][]byte,
+	payloads *getPayloads,
 ) {
 	for i, request := range requests {
-		key := b.protoSessionKey(request.ProtoSessionID)
-		keyBucket := sessionsBucket.Bucket(key)
+		annotations := make(map[hits.ClientID][][]byte)
+		if err := b.copyAnnotations(annotationsRoot, request.ProtoSessionID, annotations); err != nil {
+			responses[i] = protosessions.NewGetProtoSessionHitsResponse(nil, err)
+			continue
+		}
+		payloads.annotations[i] = annotations[request.ProtoSessionID]
+		keyBucket := sessionsBucket.Bucket(b.protoSessionKey(request.ProtoSessionID))
 		if keyBucket == nil {
-			responses[i] = protosessions.NewGetProtoSessionHitsResponse([]*hits.Hit{}, nil)
 			continue
 		}
 		allHits, err := b.copyEncodedHitsFromBucket(keyBucket)
@@ -268,7 +370,7 @@ func (b *boltBatchedIOBackend) processGetRequests(
 			responses[i] = protosessions.NewGetProtoSessionHitsResponse(nil, err)
 			continue
 		}
-		encodedPayloads[i] = allHits
+		payloads.hits[i] = allHits
 	}
 }
 
@@ -299,17 +401,25 @@ func (b *boltBatchedIOBackend) decodeHits(encodedHits [][]byte) ([]*hits.Hit, er
 	return decodedHits, nil
 }
 
+// decodeGetResponses decodes the copied hits (an undecodable ordinary hit fails the response)
+// and annotations (an undecodable one is omitted, see decodeAnnotationValues).
 func (b *boltBatchedIOBackend) decodeGetResponses(
-	encodedPayloads [][][]byte,
+	requests []*protosessions.GetProtoSessionHitsRequest,
+	payloads *getPayloads,
 	responses []*protosessions.GetProtoSessionHitsResponse,
 ) {
-	for i := range encodedPayloads {
+	for i, request := range requests {
 		if responses[i] != nil {
 			continue
 		}
-
-		hitsForResponse, err := b.decodeHits(encodedPayloads[i])
-		responses[i] = protosessions.NewGetProtoSessionHitsResponse(hitsForResponse, err)
+		hitsForResponse, err := b.decodeHits(payloads.hits[i])
+		if err != nil {
+			responses[i] = protosessions.NewGetProtoSessionHitsResponse(nil, err)
+			continue
+		}
+		hitsForResponse = append(hitsForResponse,
+			b.decodeAnnotationValues(request.ProtoSessionID, payloads.annotations[i])...)
+		responses[i] = protosessions.NewGetProtoSessionHitsResponse(hitsForResponse, nil)
 	}
 }
 
@@ -341,14 +451,6 @@ func (b *boltBatchedIOBackend) processMarkRequests(
 		// Collect for in-memory map update (applied after transaction commits)
 		mapUpdates[request.ProtoSessionID] = request.BucketID
 		responses[i] = protosessions.NewMarkProtoSessionClosingForGivenBucketResponse(nil)
-	}
-}
-
-func fillNilAppendResponses(responses []*protosessions.AppendHitsToProtoSessionResponse, err error) {
-	for i := range responses {
-		if responses[i] == nil {
-			responses[i] = protosessions.NewAppendHitsToProtoSessionResponse(err)
-		}
 	}
 }
 

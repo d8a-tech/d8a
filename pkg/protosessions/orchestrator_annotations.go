@@ -7,7 +7,6 @@ import (
 
 	"github.com/d8a-tech/d8a/pkg/hits"
 	"github.com/d8a-tech/d8a/pkg/properties"
-	"github.com/sirupsen/logrus"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 )
@@ -50,41 +49,38 @@ func partitionAnnotations(batch []*hits.Hit) (ordinary, annotations []*hits.Hit)
 	return ordinary, annotations
 }
 
-// attachAnnotations attaches annotations to the open proto-sessions they belong to. They never
-// go through the ordinary path: no conflict registration, eviction, outdated-hit cleanup,
+// annotationAppends resolves the open proto-sessions annotations belong to and builds the append
+// requests that attach them, to be sent in the same HandleBatch as the batch's ordinary hits. They
+// take none of the ordinary steps: no identifier registration, eviction, outdated-hit cleanup,
 // closing bucket mark or timing wheel update, so they can't create, extend or merge sessions.
-func (o *Orchestrator) attachAnnotations(ctx context.Context, annotations []*hits.Hit) ProtosessionError {
+func (o *Orchestrator) annotationAppends(
+	ctx context.Context,
+	annotations []*hits.Hit,
+) (requests []*AppendHitsToProtoSessionRequest, dropped int64, err ProtosessionError) {
 	if len(annotations) == 0 {
-		return nil
+		return nil, 0, nil
 	}
-	backend, ok := o.backend.(AnnotationBackend)
-	if !ok {
-		logrus.Debugf("dropping %d annotations: the backend doesn't support them", len(annotations))
-		annotationsDroppedCounter.Add(ctx, int64(len(annotations)))
-		return nil
-	}
-
-	resolved, dropped, err := o.resolveAnnotationOwners(ctx, backend, annotations)
+	resolved, dropped, err := o.resolveAnnotationOwners(ctx, annotations)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
-	requests := o.buildAttachRequests(resolved)
-	attachedCount := int64(0)
-	for _, response := range backend.AttachAnnotations(ctx, requests) {
-		if response.Err != nil {
-			return NewErrorCausingTaskRetry(response.Err)
-		}
-		for _, attached := range response.Attached {
-			if attached {
-				attachedCount++
+	return o.buildAttachRequests(resolved), dropped, nil
+}
+
+// countAnnotations records attached and dropped annotations from the HandleBatch responses.
+func countAnnotations(ctx context.Context, responses []*AppendHitsToProtoSessionResponse, dropped int64) {
+	attached := int64(0)
+	for _, response := range responses {
+		for _, ok := range response.Attached {
+			if ok {
+				attached++
 			} else {
 				dropped++
 			}
 		}
 	}
-	annotationsAttachedCounter.Add(ctx, attachedCount)
+	annotationsAttachedCounter.Add(ctx, attached)
 	annotationsDroppedCounter.Add(ctx, dropped)
-	return nil
 }
 
 // resolveAnnotationOwners finds, read-only, the proto-session each annotation belongs to, with
@@ -92,7 +88,6 @@ func (o *Orchestrator) attachAnnotations(ctx context.Context, annotations []*hit
 // registered owner of the annotation's identifiers wins; owners that disagree make it ambiguous.
 func (o *Orchestrator) resolveAnnotationOwners(
 	ctx context.Context,
-	backend AnnotationBackend,
 	annotations []*hits.Hit,
 ) (resolved []*hits.Hit, dropped int64, err ProtosessionError) {
 	type candidate struct {
@@ -121,15 +116,16 @@ func (o *Orchestrator) resolveAnnotationOwners(
 		}
 		c := candidate{hit: annotation, settings: settings}
 		for _, request := range GetConflictCheckRequests(annotation, settings) {
+			request.ReadOnly = true
 			c.lookups = append(c.lookups, len(lookups))
 			lookups = append(lookups, request)
 		}
 		candidates = append(candidates, c)
 	}
 
-	var owners []*LookupIdentifierOwnerResponse
+	var owners []*IdentifierConflictResponse
 	if len(lookups) > 0 {
-		owners = backend.LookupIdentifierOwners(ctx, lookups)
+		owners = o.backend.GetIdentifierConflicts(ctx, lookups)
 	}
 	for _, c := range candidates {
 		owner := c.hit.AuthoritativeClientID
@@ -140,7 +136,7 @@ func (o *Orchestrator) resolveAnnotationOwners(
 			if response.Err != nil {
 				return nil, 0, NewErrorCausingTaskRetry(response.Err)
 			}
-			if !response.Found {
+			if response.Owner == "" {
 				continue
 			}
 			if found != "" && found != response.Owner {
@@ -163,22 +159,26 @@ func (o *Orchestrator) resolveAnnotationOwners(
 	return resolved, dropped, nil
 }
 
-// buildAttachRequests groups resolved annotations per proto-session, in first-seen order.
-func (o *Orchestrator) buildAttachRequests(resolved []*hits.Hit) []*AttachAnnotationsRequest {
+// buildAttachRequests groups resolved annotations per proto-session, in first-seen order. Each
+// must find its proto-session open after the later of the current bucket and its own event
+// bucket: an annotation can't belong to a session whose inactivity deadline passed before it.
+func (o *Orchestrator) buildAttachRequests(resolved []*hits.Hit) []*AppendHitsToProtoSessionRequest {
 	nowBucket := o.timingWheel.BucketNumber(o.timingWheel.CurrentTime())
 	index := make(map[hits.ClientID]int)
-	var requests []*AttachAnnotationsRequest
+	var requests []*AppendHitsToProtoSessionRequest
 	for _, annotation := range resolved {
 		id := GetIsolatedClientID(annotation)
 		i, ok := index[id]
 		if !ok {
 			i = len(requests)
 			index[id] = i
-			requests = append(requests, &AttachAnnotationsRequest{ProtoSessionID: id, NowBucket: nowBucket})
+			requests = append(requests, &AppendHitsToProtoSessionRequest{ProtoSessionID: id})
 		}
-		requests[i].Annotations = append(requests[i].Annotations, annotation)
-		requests[i].EventBuckets = append(requests[i].EventBuckets,
-			o.timingWheel.BucketNumber(annotation.MustParsedRequest().ServerReceivedTime))
+		eventBucket := o.timingWheel.BucketNumber(annotation.MustParsedRequest().ServerReceivedTime)
+		requests[i].Annotations = append(requests[i].Annotations, &AnnotationToAttach{
+			Hit:                    annotation,
+			RequireOpenAfterBucket: max(nowBucket, eventBucket),
+		})
 	}
 	return requests
 }
