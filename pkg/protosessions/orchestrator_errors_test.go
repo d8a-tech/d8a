@@ -54,14 +54,20 @@ func TestAFailedIdentifierLookupRetriesBeforeSavingAnything(t *testing.T) {
 			},
 		),
 	)}
-	handler := Handler(
-		context.Background(),
+	ctx, cancel := context.WithCancel(context.Background())
+	orchestrator := NewOrchestrator(
+		ctx,
 		backend,
 		NewGenericKVTimingWheelBackend("protosessions", storage.NewInMemoryKV()),
 		NewTestCloser(),
 		receiver.NewTestStorage(func([]*hits.Hit) error { return nil }),
 		properties.NewTestSettingRegistry(), // joins by session stamp, so a lookup happens
 	)
+	t.Cleanup(func() {
+		cancel()
+		orchestrator.Wait()
+	})
+	handler := NewHandler(orchestrator)
 	hit := hits.New()
 	hit.ID = "h1"
 	hit.ClientID, hit.AuthoritativeClientID = "a", "a"
