@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/d8a-tech/d8a/pkg/columns"
 	"github.com/d8a-tech/d8a/pkg/monitoring"
 	"github.com/d8a-tech/d8a/pkg/schema"
 	"github.com/d8a-tech/d8a/pkg/splitter"
@@ -305,7 +306,77 @@ func (m *sessionWriterImpl) writeColumnValuesAndSplit(
 		}
 		m.sessionColumnsHist.Record(ctx, time.Since(sessionColumnsStart).Seconds())
 	}
-	return splitSessions, nil
+	return filterSessions(theColumns, smObj, splitSessions)
+}
+
+// filterSessions applies the session stage of the modifier, if it has one, to
+// sessions whose columns are written.
+func filterSessions(
+	theColumns schema.Columns,
+	smObj splitter.SessionModifier,
+	sessions []*schema.Session,
+) ([]*schema.Session, error) {
+	sessionFilter, ok := smObj.(splitter.SessionFilter)
+	if !ok {
+		return sessions, nil
+	}
+	keptSessions := make([]*schema.Session, 0, len(sessions))
+	for _, session := range sessions {
+		keep, err := applySessionFilter(theColumns, sessionFilter, session)
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			keptSessions = append(keptSessions, session)
+		}
+	}
+	return keptSessions, nil
+}
+
+// applySessionFilter decides on a session whose columns are written. A session the
+// filter cannot evaluate is marked broken rather than written unfiltered.
+func applySessionFilter(
+	theColumns schema.Columns,
+	sessionFilter splitter.SessionFilter,
+	session *schema.Session,
+) (bool, error) {
+	if session.IsBroken {
+		return true, nil
+	}
+	keep, err := sessionFilter.FilterSession(session)
+	if err != nil {
+		session.IsBroken = true
+		session.BrokenReason = fmt.Sprintf("failed to evaluate session traffic filters: %s", err.Error())
+		return true, nil
+	}
+	if !keep {
+		return false, nil
+	}
+	return true, rewriteTrafficFilterName(theColumns, session)
+}
+
+// rewriteTrafficFilterName writes the traffic filter name column again, as the session
+// filter may have labeled events after session-scoped event columns were written.
+func rewriteTrafficFilterName(theColumns schema.Columns, session *schema.Session) error {
+	for _, column := range theColumns.SessionScopedEvent {
+		if column.Implements().ID != columns.CoreInterfaces.SSETrafficFilterName.ID {
+			continue
+		}
+		for i := range session.Events {
+			if err := column.Write(session, i); err != nil {
+				if !err.IsRetryable() {
+					session.IsBroken = true
+					session.BrokenReason = fmt.Sprintf(
+						"failed to write session-scoped event column %s: %s",
+						column.Implements().Field.Name,
+						err.Error())
+					return nil
+				}
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // SessionWriterOption configures the SessionWriter.

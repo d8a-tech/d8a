@@ -7,6 +7,7 @@ Met traffic filtering kun je tracking-events uitsluiten of toestaan op basis van
 Elke filtervoorwaarde bestaat uit:
 - **name**: String-identifier
 - **type**: `exclude` (blokkeer overeenkomend verkeer) of `allow` (sta alleen overeenkomend verkeer toe)
+- **target**: `event` (standaard) of `session`, zie [Event- en sessiefilters](#event--en-sessiefilters)
 - **test_mode**: Wanneer `true`, stelt dit de kolomwaarde `traffic_filter_name` in zonder events op te nemen of uit te sluiten
 - **expression**: Expressie die wordt geëvalueerd tegen de beschikbare velden
 
@@ -48,7 +49,20 @@ Wanneer zowel YAML als inline flags worden opgegeven:
 
 ## Beschikbare velden
 
-De configuratie `filters.fields` bepaalt welke event-kolommen in de expressie-omgeving worden geïnjecteerd.
+De configuratie `filters.fields` bepaalt welke event-kolommen in de expressie-omgeving van eventfilters worden geïnjecteerd. Sessiefilters lezen de sessiekolommen die hun expressie noemt.
+
+## Event- en sessiefilters
+
+Filters werken in twee stappen:
+
+1. **Eventfilters** (`target: event` of geen target) worden op elk event toegepast na het splitsen van sessies en vóórdat sessiekolommen worden berekend. Veldwaarden worden als tekst vergeleken; een ontbrekend veld geldt als lege string.
+2. **Sessiefilters** (`target: session`) worden op elke afgeronde sessie toegepast nadat de sessiekolommen zijn berekend uit de events die de eventstap heeft behouden. Een sessie die niet door het filter komt, wordt met al haar events weggelaten; een sessie die er wel door komt, wordt ongewijzigd geschreven, zodat sessietotalen en eerste en laatste waarden altijd de geschreven events beschrijven.
+
+Verkeer moet door beide stappen komen, en geen van beide stappen herstelt wat de andere heeft weggelaten. Binnen een stap is het voldoende om aan één live `allow`-filter te voldoen, wint een overeenkomend live `exclude`-filter, en zetten filters in testmodus nooit allowlisting aan.
+
+Waarden in sessiefilters behouden hun kolomtype: getallen worden als getallen vergeleken, booleans als `true` of `false`, en lijsten ondersteunen lidmaatschap met `in`. Een sessiefilter dat verwijst naar een sessiekolom die ontbreekt of null is, komt niet overeen, ook niet met `!=`. Een lege string is wel een waarde.
+
+Wanneer een sessie overeenkomt met een sessiefilter in testmodus, krijgt elk event in die sessie de naam van dat filter in `traffic_filter_name`, in plaats van een eventuele naam van een eventfilter. Anders behouden events de naam van hun eventfilter.
 
 ## Expressie-interpreter
 
@@ -111,6 +125,24 @@ Zie de [expr-lang language definition](https://expr-lang.org/docs/language-defin
   type: allow
   test_mode: false
   expression: 'event_name == "page_view" || event_name == "screen_view"' # vereist event_name in filters.fields
+```
+
+### Sessies met weinig events weglaten
+```yaml
+- name: "single_event_sessions"
+  type: exclude
+  target: session
+  test_mode: false
+  expression: 'session_total_events < 2'
+```
+
+### Alleen sessies uit één campagne behouden
+```yaml
+- name: "spring_campaign"
+  type: allow
+  target: session
+  test_mode: false
+  expression: 'session_utm_campaign == "spring"'
 ```
 
 ### Complexe voorwaarde met meerdere velden

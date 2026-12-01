@@ -7,6 +7,7 @@ Traffic filtering allows excluding or allowing tracking events based on conditio
 Each filter condition consists of:
 - **name**: String identifier
 - **type**: `exclude` (block matching traffic) or `allow` (permit only matching traffic)
+- **target**: `event` (the default) or `session`, see [Event and session filters](#event-and-session-filters)
 - **test_mode**: When `true`, sets `traffic_filter_name` column value without including or excluding events
 - **expression**: Expression evaluated against available fields
 
@@ -48,7 +49,20 @@ When both YAML and inline flags are provided:
 
 ## Available fields
 
-The `filters.fields` configuration specifies which event columns are injected into the expression environment.
+The `filters.fields` configuration specifies which event columns are injected into the expression environment of event filters. Session filters read the session columns their expression names.
+
+## Event and session filters
+
+Filters run in two stages:
+
+1. **Event filters** (`target: event` or no target) run on each event after session splitting and before session columns are calculated. Field values are compared as text, and a missing field reads as an empty string.
+2. **Session filters** (`target: session`) run on each finalized session after its session columns are calculated from the events the event stage kept. A session that fails is dropped with all its events; a session that passes is written unchanged, so session totals and first and last values always describe the written events.
+
+A unit has to pass both stages, and neither stage restores what the other dropped. Within a stage, matching any live `allow` filter is enough, a matching live `exclude` filter wins, and filters in test mode never turn on allowlisting.
+
+Session filter values keep their column types: numbers compare as numbers, booleans as `true` or `false`, and lists support membership with `in`. A session filter referencing a session column that is missing or null doesn't match, even with `!=`. An empty string is a value.
+
+When a session matches a session filter in test mode, every event in it gets that filter's name in `traffic_filter_name`, replacing any event filter name. Otherwise events keep their event filter names.
 
 ## Expression interpreter
 
@@ -111,6 +125,24 @@ See [expr-lang language definition](https://expr-lang.org/docs/language-definiti
   type: allow
   test_mode: false
   expression: 'event_name == "page_view" || event_name == "screen_view"' # requires event_name in filters.fields
+```
+
+### Drop sessions with few events
+```yaml
+- name: "single_event_sessions"
+  type: exclude
+  target: session
+  test_mode: false
+  expression: 'session_total_events < 2'
+```
+
+### Keep only sessions from one campaign
+```yaml
+- name: "spring_campaign"
+  type: allow
+  target: session
+  test_mode: false
+  expression: 'session_utm_campaign == "spring"'
 ```
 
 ### Complex condition with multiple fields

@@ -35,6 +35,8 @@ var AllCauses = []SplitCause{
 }
 
 // SessionModifier splits a session into multiple sessions based on conditions.
+// A modifier that also implements SessionFilter decides on each resulting session
+// once its session columns are written.
 type SessionModifier interface {
 	Split(*schema.Session) ([]*schema.Session, error)
 }
@@ -162,14 +164,25 @@ func (r *fromPropertySettingsRegistry) SessionModifier(propertyID string) (Sessi
 	if len(settings.FiltersSafe().Conditions) == 0 {
 		return splitter, nil
 	}
-	filter, err := NewFilter(settings.FiltersSafe())
+	filters, err := CompileFilters(settings.FiltersSafe())
 	if err != nil {
 		return nil, err
 	}
-	return NewMultiModifier(
-		splitter,
-		filter,
-	), nil
+	modifier := splitter
+	if filters.Event != nil {
+		modifier = NewMultiModifier(splitter, filters.Event)
+	}
+	if filters.Session == nil {
+		return modifier, nil
+	}
+	return &sessionFilteringModifier{SessionModifier: modifier, SessionFilter: filters.Session}, nil
+}
+
+// sessionFilteringModifier carries the session stage compiled from the same property
+// settings as the event stage, so both stages of a write use one configuration.
+type sessionFilteringModifier struct {
+	SessionModifier
+	SessionFilter
 }
 
 // NewFromPropertySettingsRegistry creates a registry that builds splitters from property settings.
