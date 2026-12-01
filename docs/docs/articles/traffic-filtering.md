@@ -60,7 +60,7 @@ Filters run in two stages:
 
 A unit has to pass both stages, and neither stage restores what the other dropped. Within a stage, matching any live `allow` filter is enough, a matching live `exclude` filter wins, and filters in test mode never turn on allowlisting.
 
-Session filter values keep their column types: numbers compare as numbers, booleans as `true` or `false`, and lists support membership with `in`. A session filter referencing a session column that is missing or null doesn't match, even with `!=`. An empty string is a value.
+Session filter values keep their column types: numbers compare as numbers, booleans as `true` or `false`, and lists support membership with `in`. A session filter referencing a session column that is missing or null doesn't match, even with `!=`. An empty string is a value. In both stages, a filter that fails to evaluate, for example because it compares text with a number, is logged and doesn't match; with a live `allow` filter, that drops what no other allow filter matches.
 
 When a session matches a session filter in test mode, every event in it gets that filter's name in `traffic_filter_name`, replacing any event filter name. Otherwise events keep their event filter names.
 

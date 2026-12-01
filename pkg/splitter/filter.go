@@ -55,17 +55,13 @@ func (c conditionSet) allowlisting() bool {
 // label: testLabel is the name of the last matching test-mode condition.
 func (c conditionSet) decide(
 	allowlisting bool,
-	match func(*compiledCondition) (bool, error),
-) (keep bool, testLabel string, err error) {
+	match func(*compiledCondition) bool,
+) (keep bool, testLabel string) {
 	excluded := false
 	anyAllowMatched := false
 	for i := range c {
 		cond := &c[i]
-		matched, err := match(cond)
-		if err != nil {
-			return false, "", err
-		}
-		if !matched {
+		if !match(cond) {
 			continue
 		}
 		if cond.config.TestMode {
@@ -80,7 +76,17 @@ func (c conditionSet) decide(
 		}
 	}
 	keep = !excluded && (!allowlisting || anyAllowMatched)
-	return keep, testLabel, nil
+	return keep, testLabel
+}
+
+// matches runs a condition; a condition that fails to evaluate is logged and doesn't match.
+func (c *compiledCondition) matches(env map[string]any) bool {
+	matched, err := c.run(env)
+	if err != nil {
+		logrus.Warn(err)
+		return false
+	}
+	return matched
 }
 
 // filterModifier implements SessionModifier for event filtering.
@@ -102,14 +108,8 @@ func (f *filterModifier) Split(session *schema.Session) ([]*schema.Session, erro
 	filteredEvents := make([]*schema.Event, 0, len(session.Events))
 	for _, event := range session.Events {
 		env := f.buildEventEnvironment(event)
-		// Event conditions that fail to evaluate are logged and treated as not matching.
-		shouldKeep, testLabel, _ := f.conditions.decide(f.allowlisting, func(cond *compiledCondition) (bool, error) {
-			matched, err := cond.run(env)
-			if err != nil {
-				logrus.Warn(err)
-				return false, nil
-			}
-			return matched, nil
+		shouldKeep, testLabel := f.conditions.decide(f.allowlisting, func(cond *compiledCondition) bool {
+			return cond.matches(env)
 		})
 		if testLabel != "" {
 			event.Metadata[trafficFilterNameKey] = testLabel
@@ -160,7 +160,8 @@ func (f *filterModifier) buildEventEnvironment(event *schema.Event) map[string]a
 type SessionFilter interface {
 	// FilterSession reports whether the session is kept. When a kept session matches
 	// a test-mode condition, every event in it is labeled with that condition's name.
-	FilterSession(session *schema.Session) (bool, error)
+	// As for events, a condition that fails to evaluate is logged and doesn't match.
+	FilterSession(session *schema.Session) bool
 }
 
 type sessionFilter struct {
@@ -169,24 +170,18 @@ type sessionFilter struct {
 }
 
 // FilterSession implements SessionFilter.
-func (f *sessionFilter) FilterSession(session *schema.Session) (bool, error) {
-	keep, testLabel, err := f.conditions.decide(f.allowlisting, func(cond *compiledCondition) (bool, error) {
+func (f *sessionFilter) FilterSession(session *schema.Session) bool {
+	keep, testLabel := f.conditions.decide(f.allowlisting, func(cond *compiledCondition) bool {
 		env, ok := sessionEnvironment(session, cond.identifiers)
-		if !ok {
-			// A condition referencing a missing or null value does not match.
-			return false, nil
-		}
-		return cond.run(env)
+		// A condition referencing a missing or null value does not match.
+		return ok && cond.matches(env)
 	})
-	if err != nil {
-		return false, err
-	}
 	if keep && testLabel != "" {
 		for _, event := range session.Events {
 			event.Metadata[trafficFilterNameKey] = testLabel
 		}
 	}
-	return keep, nil
+	return keep
 }
 
 // sessionEnvironment builds the expr environment from the session values the expression

@@ -207,8 +207,8 @@ func TestWriterSessionFiltersExcludingEverythingWritesNothing(t *testing.T) {
 	assert.Empty(t, driver.WriteCalls)
 }
 
-func TestWriterSessionFilterEvaluationErrorDoesNotWriteTheSession(t *testing.T) {
-	// given
+func TestWriterSessionFilterEvaluationErrorWritesTheSession(t *testing.T) {
+	// given: an exclude rule that fails at runtime, which counts as not matching
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	driver := warehouse.NewMockWarehouseDriver()
@@ -220,5 +220,5 @@ func TestWriterSessionFilterEvaluationErrorDoesNotWriteTheSession(t *testing.T) 
 
 	// then
 	require.NoError(t, err)
-	assert.Empty(t, driver.WriteCalls)
+	assert.Equal(t, []writtenRow{{"/a", nil}}, writtenRows(driver))
 }

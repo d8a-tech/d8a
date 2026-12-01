@@ -60,7 +60,7 @@ Filters werken in twee stappen:
 
 Verkeer moet door beide stappen komen, en geen van beide stappen herstelt wat de andere heeft weggelaten. Binnen een stap is het voldoende om aan één live `allow`-filter te voldoen, wint een overeenkomend live `exclude`-filter, en zetten filters in testmodus nooit allowlisting aan.
 
-Waarden in sessiefilters behouden hun kolomtype: getallen worden als getallen vergeleken, booleans als `true` of `false`, en lijsten ondersteunen lidmaatschap met `in`. Een sessiefilter dat verwijst naar een sessiekolom die ontbreekt of null is, komt niet overeen, ook niet met `!=`. Een lege string is wel een waarde.
+Waarden in sessiefilters behouden hun kolomtype: getallen worden als getallen vergeleken, booleans als `true` of `false`, en lijsten ondersteunen lidmaatschap met `in`. Een sessiefilter dat verwijst naar een sessiekolom die ontbreekt of null is, komt niet overeen, ook niet met `!=`. Een lege string is wel een waarde. In beide stappen wordt een filter dat niet kan worden geëvalueerd, bijvoorbeeld omdat het tekst met een getal vergelijkt, gelogd en komt het niet overeen; bij een live `allow`-filter valt dan weg wat geen ander allow-filter toelaat.
 
 Wanneer een sessie overeenkomt met een sessiefilter in testmodus, krijgt elk event in die sessie de naam van dat filter in `traffic_filter_name`, in plaats van een eventuele naam van een eventfilter. Anders behouden events de naam van hun eventfilter.
 

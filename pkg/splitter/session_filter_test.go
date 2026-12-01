@@ -185,10 +185,9 @@ func TestSessionFilterDecision(t *testing.T) {
 			session := sessionWithValues(tt.values)
 
 			// when
-			keep, err := filters.Session.FilterSession(session)
+			keep := filters.Session.FilterSession(session)
 
 			// then
-			require.NoError(t, err)
 			assert.Equal(t, tt.wantKeep, keep)
 			for _, event := range session.Events {
 				assert.Equal(t, tt.wantLabel, event.Metadata["traffic_filter_name"])
@@ -207,28 +206,39 @@ func TestSessionFilterKeepsEventLabelsWhenNoSessionTestRuleMatches(t *testing.T)
 	session.Events[0].Metadata["traffic_filter_name"] = "internal"
 
 	// when
-	keep, err := filters.Session.FilterSession(session)
+	keep := filters.Session.FilterSession(session)
 
 	// then
-	require.NoError(t, err)
 	assert.True(t, keep)
 	assert.Equal(t, "internal", session.Events[0].Metadata["traffic_filter_name"])
 	assert.Nil(t, session.Events[1].Metadata["traffic_filter_name"])
 }
 
-func TestSessionFilterReturnsEvaluationErrors(t *testing.T) {
-	// given
-	filters, err := CompileFilters(properties.FiltersConfig{Conditions: []properties.ConditionConfig{
-		sessionCondition("bad", properties.FilterTypeExclude, `length > 5`),
-	}})
-	require.NoError(t, err)
-	session := sessionWithValues(map[string]any{"length": "long"})
+func TestSessionFilterTreatsEvaluationErrorsAsNoMatch(t *testing.T) {
+	tests := []struct {
+		name       string
+		filterType properties.FilterType
+		wantKeep   bool
+	}{
+		{name: "an exclude that fails keeps the session", filterType: properties.FilterTypeExclude, wantKeep: true},
+		{name: "a live allow that fails drops the session", filterType: properties.FilterTypeAllow, wantKeep: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// given: a number comparison on a text value, which fails at runtime
+			filters, err := CompileFilters(properties.FiltersConfig{Conditions: []properties.ConditionConfig{
+				sessionCondition("broken", tt.filterType, `length > 5`),
+			}})
+			require.NoError(t, err)
+			session := sessionWithValues(map[string]any{"length": "long"})
 
-	// when
-	_, err = filters.Session.FilterSession(session)
+			// when
+			keep := filters.Session.FilterSession(session)
 
-	// then
-	assert.Error(t, err)
+			// then
+			assert.Equal(t, tt.wantKeep, keep)
+		})
+	}
 }
 
 func TestCompileFiltersPartitionsByTarget(t *testing.T) {

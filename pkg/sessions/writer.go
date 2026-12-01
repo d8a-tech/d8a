@@ -333,8 +333,7 @@ func filterSessions(
 	return keptSessions, nil
 }
 
-// applySessionFilter decides on a session whose columns are written. A session the
-// filter cannot evaluate is marked broken rather than written unfiltered.
+// applySessionFilter decides on a session whose columns are written.
 func applySessionFilter(
 	theColumns schema.Columns,
 	sessionFilter splitter.SessionFilter,
@@ -343,13 +342,7 @@ func applySessionFilter(
 	if session.IsBroken {
 		return true, nil
 	}
-	keep, err := sessionFilter.FilterSession(session)
-	if err != nil {
-		session.IsBroken = true
-		session.BrokenReason = fmt.Sprintf("failed to evaluate session traffic filters: %s", err.Error())
-		return true, nil
-	}
-	if !keep {
+	if !sessionFilter.FilterSession(session) {
 		return false, nil
 	}
 	return true, rewriteTrafficFilterName(theColumns, session)
