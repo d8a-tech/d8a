@@ -1,13 +1,24 @@
 <img src="./docs/static/img/logo-wide.svg" alt="d8a.tech logo" />
 
-# d8a.tech: warehouse-native web analytics
+# d8a.tech: open-source web analytics, ready for AI
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-docs.d8a.tech-1F7AE0.svg)](https://docs.d8a.tech/getting-started)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2.svg)](https://discord.gg/EegbcdsWUc)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)](https://github.com/d8a-tech/d8a/issues)
 
-d8a.tech (pronounced "data tech") is an open source, warehouse-native web analytics pipeline. It receives the GA4 and Matomo tracking protocols, or its own web tracker, builds sessions on the backend, and writes clean, flat tables to BigQuery, ClickHouse or CSV/Parquet files. Run it in your own infrastructure, air-gapped if you need to, or use [d8a.tech Cloud](https://app.d8a.tech/auth/signup).
+d8a.tech (pronounced "data tech") is free, open-source web analytics built for the way teams work now: read it in a dashboard, or let an AI web analyst in Claude or ChatGPT review it, set up goals and suggest fixes you approve.
+
+This repository is the MIT-licensed pipeline underneath. It receives the GA4 and Matomo tracking protocols, or its own web tracker, builds sessions on the backend, and writes clean, flat tables that people and AI agents can read without guessing, to BigQuery, ClickHouse or CSV/Parquet files. Run it in your own infrastructure, air-gapped if you need to, or start free in [d8a.tech Cloud](https://app.d8a.tech/auth/signup).
+
+| | Open source (this repository) | d8a.tech Cloud |
+| --- | --- | --- |
+| Pipeline: tracking, sessions, attribution, filters | Yes | Yes |
+| Your warehouse (BigQuery, ClickHouse, files) | Yes | Cloud Warehouse, free up to 30M events a month |
+| Dashboard with goals, funnels, journeys and custom reports | Bring your own BI | Cloud Dashboard, free up to 500k events a month |
+| Ask AI and the Claude / ChatGPT connector (MCP) | Point your own AI tools at your tables | Cloud Dashboard |
+| Bot and AI agent detection | No | Cloud Dashboard |
+| Where it runs | Anywhere Docker runs, air-gapped included | The d8a.tech cloud, in the EU |
 
 ```mermaid
 flowchart LR
@@ -25,6 +36,7 @@ flowchart LR
 - **Attribution and filtering.** Source and medium are derived from click IDs, referrers (search, social, email, video and AI assistants) and UTM parameters. Expression-based [traffic filters](https://docs.d8a.tech/articles/traffic-filtering) exclude internal traffic or bots, with a test mode.
 - **Your storage.** Write directly to Google BigQuery or ClickHouse, or to CSV or Parquet files on S3, MinIO, GCS or a local filesystem.
 - **Deploy where your policy requires.** Run it on-premises or in your own cloud. The `--airgapped` flag disables built-in outbound integrations.
+- **Ready for AI.** One row per event, sessions already built and every column documented, so an agent spends its steps on the answer instead of unnesting arrays. In d8a.tech Cloud, ask in plain language with Ask AI, or connect Claude, ChatGPT or any MCP client.
 - **Open source.** MIT-licensed, transparent and auditable. Fork it, contribute, or self-host it.
 
 ## When Data Lands
@@ -51,7 +63,14 @@ Receivers scale out; session processing runs on a single worker that scales vert
 
 This repository is the full collection and processing pipeline. It ships without a reporting UI: bring your own BI tool, or start from the [prebuilt Data Studio dashboard](https://lookerstudio.google.com/reporting/0e4102b6-c38b-4f55-aa25-c1fe91d1c1e9/page/p_53ep5k8umd).
 
-[d8a.tech Cloud](https://app.d8a.tech/auth/signup) runs the same pipeline in the EU. The Cloud Dashboard plan adds a built-in analytics dashboard with goals, funnels and custom reports, plus Ask AI. The Cloud Warehouse plan writes to your own BigQuery or ClickHouse and comes with the prebuilt Data Studio dashboard. See [pricing](https://d8a.tech/pricing) for the free tiers, the support package and Enterprise options.
+[d8a.tech Cloud](https://app.d8a.tech/auth/signup) runs the same pipeline in the EU. The Cloud Dashboard plan, free up to 500k events a month, adds:
+
+- a built-in dashboard with goals, funnels, journeys and custom reports;
+- Ask AI, which answers plain-language questions from your data without sending it to third-party AI providers;
+- the [MCP connector](https://docs.d8a.tech/articles/mcp) for Claude, ChatGPT and any MCP client, read and write with every change previewed for your approval;
+- [bot and AI agent detection](https://docs.d8a.tech/articles/bot-detection): every session labelled human, AI agent or bot, with the client's name, a confidence and the reasons.
+
+The Cloud Warehouse plan, free up to 30M events a month, writes to your own BigQuery or ClickHouse and comes with the prebuilt Data Studio dashboard. See [pricing](https://d8a.tech/pricing) for the support package and Enterprise options.
 
 ## Screenshots
 
@@ -150,6 +169,9 @@ go test ./...
 - [Getting started](https://docs.d8a.tech/getting-started)
 - [Database schema and columns](https://docs.d8a.tech/articles/database-schema)
 - [Traffic attribution](https://docs.d8a.tech/articles/traffic-attribution)
+- [MCP connector](https://docs.d8a.tech/articles/mcp) (Cloud)
+- [Bot and agent detection](https://docs.d8a.tech/articles/bot-detection) (Cloud)
+- [Setting up tracking with an AI agent](https://docs.d8a.tech/articles/ai-agent-setup)
 - [Technical deep dive](https://docs.d8a.tech/articles/technical-deep-dive)
 - [Glossary of analytics terms](https://d8a.tech/glossary/)
 
