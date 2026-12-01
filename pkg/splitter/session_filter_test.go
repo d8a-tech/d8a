@@ -1,6 +1,7 @@
 package splitter
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/d8a-tech/d8a/pkg/properties"
@@ -285,4 +286,87 @@ func TestExpressionIdentifiers(t *testing.T) {
 	// then
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ip", "reasons", "name"}, identifiers)
+}
+
+func TestInlineSessionExclude(t *testing.T) {
+	for _, tt := range []struct {
+		name, flag string
+		wantKeep   bool
+	}{
+		{"test", `"test_mode":true,`, true},
+		{"legacy test", `"TestMode":true,`, true},
+		{"live", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// given
+			var rule properties.ConditionConfig
+			input := `{` + tt.flag + `"name":"trial","type":"exclude","target":"session","expression":"total == 2"}`
+			require.NoError(t, json.Unmarshal([]byte(input), &rule))
+			filters, err := CompileFilters(properties.FiltersConfig{Conditions: []properties.ConditionConfig{rule}})
+			require.NoError(t, err)
+			session := sessionWithValues(map[string]any{"total": 2})
+
+			// when
+			keep := filters.Session.FilterSession(session)
+
+			// then
+			assert.Equal(t, tt.wantKeep, keep)
+			if tt.wantKeep {
+				for _, event := range session.Events {
+					assert.Equal(t, "trial", event.Metadata["traffic_filter_name"])
+				}
+			}
+		})
+	}
+}
+
+func TestSessionColumnReferences(t *testing.T) {
+	const folded = `total == 2 || true`
+	present := map[string]any{"total": 2}
+	for _, tt := range []struct {
+		expression string
+		values     map[string]any
+		wantKeep   bool
+	}{
+		{`total == 2`, present, true},
+		{`$env.total == 2`, present, true},
+		{`$env["total"] == 2`, present, true},
+		{`(let total = 1; total == 1) && total == 2`, present, true},
+		{`let total = total + 1; total == 3`, present, true},
+		{folded, nil, false},
+		{folded, map[string]any{"total": nil}, false},
+		{folded, present, true},
+	} {
+		t.Run(tt.expression, func(t *testing.T) {
+			// given
+			rule := sessionCondition("allow", properties.FilterTypeAllow, tt.expression)
+			filters, err := CompileFilters(properties.FiltersConfig{Conditions: []properties.ConditionConfig{rule}})
+			require.NoError(t, err)
+
+			// when
+			ids, err := ExpressionIdentifiers(tt.expression)
+			keep := filters.Session.FilterSession(sessionWithValues(tt.values))
+
+			// then
+			require.NoError(t, err)
+			assert.Equal(t, []string{"total"}, ids)
+			assert.Equal(t, tt.wantKeep, keep)
+		})
+	}
+}
+
+func TestDynamicEnvironmentAccess(t *testing.T) {
+	// given
+	rule := sessionCondition("dynamic", properties.FilterTypeAllow, `$env[key] == 2`)
+
+	// when
+	_, validationErr := ExpressionIdentifiers(rule.Expression)
+	_, sessionErr := CompileFilters(properties.FiltersConfig{Conditions: []properties.ConditionConfig{rule}})
+	rule.Target = properties.FilterTargetEvent
+	_, eventErr := CompileFilters(properties.FiltersConfig{Conditions: []properties.ConditionConfig{rule}})
+
+	// then
+	require.ErrorContains(t, validationErr, "static column name")
+	require.ErrorContains(t, sessionErr, "static column name")
+	require.NoError(t, eventErr)
 }

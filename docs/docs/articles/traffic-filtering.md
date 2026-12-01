@@ -51,6 +51,8 @@ When both YAML and inline flags are provided:
 
 The `filters.fields` configuration specifies which event columns are injected into the expression environment of event filters. Session filters read the session columns their expression names.
 
+Use `session_total_events`, `$env.session_total_events`, or `$env["session_total_events"]` to reference a session column. Session filters require a static column name: `$env[key]` is rejected.
+
 ## Event and session filters
 
 Filters run in two stages:

@@ -8,6 +8,7 @@ import (
 	"github.com/d8a-tech/d8a/pkg/schema"
 	expr "github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/parser"
 	"github.com/expr-lang/expr/vm"
 	"github.com/sirupsen/logrus"
 )
@@ -278,48 +279,93 @@ func compileCondition(cond properties.ConditionConfig) (compiledCondition, error
 	if err != nil {
 		return compiledCondition{}, fmt.Errorf("failed to compile filter expression %q: %w", cond.Name, err)
 	}
+	var names []string
+	if cond.EffectiveTarget() == properties.FilterTargetSession {
+		names, err = sessionColumnNames(cond.Expression)
+		if err != nil {
+			return compiledCondition{}, fmt.Errorf("filter condition %q: %w", cond.Name, err)
+		}
+	}
 	return compiledCondition{
 		config:      cond,
 		program:     program,
-		identifiers: identifiers(program.Node()),
+		identifiers: names,
 	}, nil
 }
 
 // ExpressionIdentifiers returns the distinct variable names a filter expression reads,
 // excluding called function names and variables the expression declares itself.
 func ExpressionIdentifiers(expression string) ([]string, error) {
-	program, err := expr.Compile(expression, compileOptions()...)
+	_, err := expr.Compile(expression, compileOptions()...)
 	if err != nil {
 		return nil, err
 	}
-	return identifiers(program.Node()), nil
+	return sessionColumnNames(expression)
 }
 
-func identifiers(node ast.Node) []string {
-	var found []*ast.IdentifierNode
-	callees := map[ast.Node]bool{}
-	declared := map[string]bool{}
-	ast.Find(node, func(node ast.Node) bool {
-		switch typed := node.(type) {
-		case *ast.IdentifierNode:
-			found = append(found, typed)
-		case *ast.CallNode:
-			callees[typed.Callee] = true
-		case *ast.VariableDeclaratorNode:
-			declared[typed.Name] = true
-		}
-		return false // visit every node
+// Read the source tree: optimization can fold away a required column reference.
+func sessionColumnNames(expression string) ([]string, error) {
+	tree, err := parser.Parse(expression)
+	if err != nil {
+		return nil, err
+	}
+	refs := columnReferences{skip: make(map[ast.Node]bool), staticKeys: make(map[*ast.IdentifierNode]string)}
+	ast.Find(tree.Node, func(node ast.Node) bool {
+		refs.collect(node)
+		return false
 	})
+	return refs.names()
+}
+
+type columnReferences struct {
+	found      []*ast.IdentifierNode
+	skip       map[ast.Node]bool
+	staticKeys map[*ast.IdentifierNode]string
+}
+
+func (r *columnReferences) collect(node ast.Node) {
+	switch n := node.(type) {
+	case *ast.IdentifierNode:
+		r.found = append(r.found, n)
+	case *ast.CallNode:
+		r.skip[n.Callee] = true
+	case *ast.MemberNode:
+		env, ok := n.Node.(*ast.IdentifierNode)
+		key, literal := n.Property.(*ast.StringNode)
+		if ok && env.Value == "$env" && literal {
+			r.staticKeys[env] = key.Value
+		}
+	case *ast.VariableDeclaratorNode:
+		ast.Find(n.Expr, func(child ast.Node) bool {
+			if id, ok := child.(*ast.IdentifierNode); ok && id.Value == n.Name {
+				r.skip[id] = true
+			}
+			return false
+		})
+	}
+}
+
+func (r *columnReferences) names() ([]string, error) {
 	seen := map[string]bool{}
-	names := make([]string, 0, len(found))
-	for _, identifier := range found {
-		if callees[identifier] || declared[identifier.Value] || seen[identifier.Value] {
+	names := make([]string, 0, len(r.found))
+	for _, id := range r.found {
+		if r.skip[id] {
 			continue
 		}
-		seen[identifier.Value] = true
-		names = append(names, identifier.Value)
+		name := id.Value
+		if name == "$env" {
+			key, ok := r.staticKeys[id]
+			if !ok {
+				return nil, fmt.Errorf("session filters require a static column name when accessing $env")
+			}
+			name = key
+		}
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
 	}
-	return names
+	return names, nil
 }
 
 // NewFilter creates the event filter modifier from configuration; session-target

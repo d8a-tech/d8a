@@ -2,6 +2,7 @@
 package properties
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 
@@ -36,8 +37,27 @@ type ConditionConfig struct {
 	Type   FilterType   `yaml:"type"`
 	Target FilterTarget `yaml:"target"`
 	// TestMode when true sets metadata only instead of excluding events
-	TestMode   bool   `yaml:"test_mode"`
+	TestMode   bool   `yaml:"test_mode" json:"test_mode"`
 	Expression string `yaml:"expression"`
+}
+
+// UnmarshalJSON also accepts TestMode, the original inline JSON spelling.
+func (c *ConditionConfig) UnmarshalJSON(data []byte) error {
+	type condition ConditionConfig
+	input := struct {
+		*condition
+		TestMode  *bool `json:"TestMode"`
+		Canonical *bool `json:"test_mode"`
+	}{condition: (*condition)(c)}
+	if err := json.Unmarshal(data, &input); err != nil {
+		return err
+	}
+	if input.Canonical != nil {
+		c.TestMode = *input.Canonical
+	} else if input.TestMode != nil {
+		c.TestMode = *input.TestMode
+	}
+	return nil
 }
 
 // EffectiveTarget returns the condition's target, treating an empty target as event.

@@ -51,6 +51,8 @@ Wanneer zowel YAML als inline flags worden opgegeven:
 
 De configuratie `filters.fields` bepaalt welke event-kolommen in de expressie-omgeving van eventfilters worden geïnjecteerd. Sessiefilters lezen de sessiekolommen die hun expressie noemt.
 
+Gebruik `session_total_events`, `$env.session_total_events` of `$env["session_total_events"]` om naar een sessiekolom te verwijzen. Sessiefilters vereisen een vaste kolomnaam: `$env[key]` wordt afgewezen.
+
 ## Event- en sessiefilters
 
 Filters werken in twee stappen:
