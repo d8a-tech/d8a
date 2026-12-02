@@ -37,9 +37,9 @@ Detection adds six session columns. On Cloud Dashboard they are available as dim
 | `session_actor_type` | `human`, `agent` or `bot`. Empty for sessions recorded before detection existed. |
 | `session_actor_category` | The function of the agent or bot, when the evidence supports one: `search_crawler`, `seo_crawler`, `social_preview`, `ai_crawler`, `ai_search`, `user_requested_fetch`, `browser_assistant`, `automated_browser`. |
 | `session_actor_name` | The named client, such as `Googlebot`, `GPTBot`, `ChatGPT-User` or `Claude in Chrome`. Empty when the evidence names no client. |
-| `session_actor_confidence` | `low`, `medium` or `high`. Confidence in the actor type, not a probability. It says nothing about the name. |
+| `session_actor_confidence` | `low`, `medium` or `high`: how strong the evidence for the actor type is. It is a level, not a percentage, and it says nothing about the name. |
 | `session_actor_identification_method` | How the name was established: `declared` (the client named itself, unverified), `ip` (the client's published address range and its claim on the same request) or `inferred` (a client-specific marker seen in the browser). Empty when there is no name. |
-| `session_actor_reasons` | The evidence behind the verdict, in a fixed order: `self_declared`, `verified_crawler_ip`, `browser_agent_marker`, `automation_tools`, `human_like_input`. |
+| `session_actor_reasons` | The evidence behind the actor type, in a fixed order: `self_declared`, `verified_crawler_ip`, `browser_agent_marker`, `automation_tools`, `human_like_input`. The identification method only explains a name; reasons explain every verdict, including sessions with no name. |
 
 ## How a session is classified
 
@@ -79,7 +79,7 @@ When a session has more than one kind of evidence, the most specific wins:
 
 Within the same level, higher confidence wins, then verification by IP. A session with no evidence is `human` with `low` confidence.
 
-Things real visitors also do are never evidence: an open DevTools panel, pasted or dictated text, browser extensions, unusual hardware, GPU or client-hint mismatches, and attribute names on the page (a site's own attributes can contain `selenium` or `webdriver`).
+Some signals are collected but never decide a verdict on their own, because real visitors produce them too: an open DevTools panel, pasted or dictated text, browser extensions, unusual hardware, GPU or client-hint mismatches, and attribute names on the page (a site's own attributes can contain `selenium` or `webdriver`). Alone, they never make a session a bot or an agent.
 
 ## Consent
 
