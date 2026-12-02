@@ -17,7 +17,7 @@ This repository is the MIT-licensed pipeline underneath. It receives the GA4 and
 | Your warehouse (BigQuery, ClickHouse, files) | Yes | Cloud Warehouse, free up to 30M events a month |
 | Dashboard with goals, funnels, journeys and custom reports | Bring your own BI | Cloud Dashboard, free up to 500k events a month |
 | Ask AI and the Claude / ChatGPT connector (MCP) | Point your own AI tools at your tables | Cloud Dashboard |
-| Bot and AI agent detection | No | Cloud Dashboard and Cloud Warehouse |
+| Bot and AI agent detection | Basic: `device_category` is `bot` for bots recognised by user agent | Full: human, AI agent or bot, with name, confidence and reasons, on every destination |
 | Where it runs | Anywhere Docker runs, air-gapped included | The d8a.tech cloud, in the EU |
 
 ```mermaid

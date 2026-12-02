@@ -9,7 +9,7 @@ description: d8a.tech Cloud labels every session as human, AI agent or bot, with
 d8a.tech Cloud labels every session with who drove it: a person, an AI agent acting for a person, or a bot. Each session also gets the client's name when the evidence identifies one, a confidence, how the name was established and the reasons behind the verdict.
 
 :::info Cloud only
-Bot and agent detection is part of every [d8a.tech Cloud](https://app.d8a.tech) plan, at no extra cost: Cloud Dashboard and Cloud Warehouse (your own BigQuery or ClickHouse). It is not part of self-hosted d8a.tech yet.
+Bot and agent detection is part of every [d8a.tech Cloud](https://app.d8a.tech) plan, at no extra cost: Cloud Dashboard and Cloud Warehouse (your own BigQuery or ClickHouse). It is not part of self-hosted d8a.tech yet. The open-source pipeline only flags bots it recognises by user agent: `device_category` is `bot`, with the bot's name in `device_mobile_brand_name`.
 :::
 
 :::tip Best accuracy
