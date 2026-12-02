@@ -8,8 +8,12 @@ description: d8a.tech Cloud labels every session as human, AI agent or bot, with
 
 d8a.tech Cloud labels every session with who drove it: a person, an AI agent acting for a person, or a bot. Each session also gets the client's name when the evidence identifies one, a confidence, how the name was established and the reasons behind the verdict.
 
-:::info Cloud Dashboard only
-Bot and agent detection is part of the [d8a.tech Cloud](https://app.d8a.tech) Cloud Dashboard plan, at no extra cost. It is not part of self-hosted d8a.tech or the Cloud Warehouse plan yet.
+:::info Cloud only
+Bot and agent detection is part of every [d8a.tech Cloud](https://app.d8a.tech) plan, at no extra cost: Cloud Dashboard and Cloud Warehouse (your own BigQuery or ClickHouse). It is not part of self-hosted d8a.tech yet.
+:::
+
+:::tip Best accuracy
+Use the d8a protocol with the extended web tracker, `wtx.min.js`. It adds the browser evidence that catches scripted browsers and AI browser assistants. With GA4 or Matomo tracking only the server evidence applies, so accuracy is lower. For the most complete data in your own warehouse, combine the extended tracker with Cloud Warehouse, for example into BigQuery.
 :::
 
 It labels sessions. It doesn't block, challenge or slow down anyone, and nobody sees a CAPTCHA.
@@ -26,7 +30,7 @@ A session labelled `human` with `low` confidence is a session with no evidence e
 
 ## Session columns
 
-Detection adds six session columns. They are available as dimensions in the dashboard, in Ask AI and through the [MCP connector](/articles/mcp).
+Detection adds six session columns. On Cloud Dashboard they are available as dimensions in the dashboard, in Ask AI and through the [MCP connector](/articles/mcp). On Cloud Warehouse they are written to the sessions in your own BigQuery or ClickHouse, under the same names.
 
 | Column | Values |
 | --- | --- |
@@ -90,6 +94,7 @@ Bot signals are annotations: they never become events in your reports and never 
 
 - **Reports and funnels.** Add **Actor type** as a dimension or filter to see people, agents and bots apart. Break down by **Actor name** and **Identification method** to see which clients visited and how they were identified.
 - **AI visibility.** Filter on the `ai_crawler`, `ai_search` and `user_requested_fetch` categories to see which pages AI crawlers index and which pages assistants fetch when someone asks about you.
+- **Your warehouse.** On Cloud Warehouse, group or filter by `session_actor_type`, `session_actor_name` and `session_actor_category` in SQL, for example to keep conversion reports on human sessions or to list the pages AI crawlers read.
 - **Ask AI and your AI chat.** Ask in plain language, for example "How much of last week's traffic was AI agents, and which pages did they read?" or "Which bots visited the pricing page this month?".
 
 ## Limits

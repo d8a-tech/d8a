@@ -17,7 +17,7 @@ This repository is the MIT-licensed pipeline underneath. It receives the GA4 and
 | Your warehouse (BigQuery, ClickHouse, files) | Yes | Cloud Warehouse, free up to 30M events a month |
 | Dashboard with goals, funnels, journeys and custom reports | Bring your own BI | Cloud Dashboard, free up to 500k events a month |
 | Ask AI and the Claude / ChatGPT connector (MCP) | Point your own AI tools at your tables | Cloud Dashboard |
-| Bot and AI agent detection | No | Cloud Dashboard |
+| Bot and AI agent detection | No | Cloud Dashboard and Cloud Warehouse |
 | Where it runs | Anywhere Docker runs, air-gapped included | The d8a.tech cloud, in the EU |
 
 ```mermaid
@@ -70,7 +70,7 @@ This repository is the full collection and processing pipeline. It ships without
 - the [MCP connector](https://docs.d8a.tech/articles/mcp) for Claude, ChatGPT and any MCP client, read and write with every change previewed for your approval;
 - [bot and AI agent detection](https://docs.d8a.tech/articles/bot-detection): every session labelled human, AI agent or bot, with the client's name, a confidence and the reasons.
 
-The Cloud Warehouse plan, free up to 30M events a month, writes to your own BigQuery or ClickHouse and comes with the prebuilt Data Studio dashboard. See [pricing](https://d8a.tech/pricing) for the support package and Enterprise options.
+The Cloud Warehouse plan, free up to 30M events a month, writes to your own BigQuery or ClickHouse and comes with the prebuilt Data Studio dashboard. Bot and AI agent detection is included there too: the same session columns land in your tables, most accurate with the d8a.tech web tracker. See [pricing](https://d8a.tech/pricing) for the support package and Enterprise options.
 
 ## Screenshots
 
