@@ -8,8 +8,12 @@ description: d8a.tech Cloud labels every session as human, AI agent or bot, with
 
 d8a.tech Cloud labels every session with who drove it: a person, an AI agent acting for a person, or a bot. Each session also gets the client's name when the evidence identifies one, a confidence, how the name was established and the reasons behind the verdict.
 
-:::info Cloud Dashboard only
-Bot and agent detection is part of the [d8a.tech Cloud](https://app.d8a.tech) Cloud Dashboard plan, at no extra cost. It is not part of self-hosted d8a.tech or the Cloud Warehouse plan yet.
+:::info Cloud only
+Bot and agent detection is part of every [d8a.tech Cloud](https://app.d8a.tech) plan, at no extra cost: Cloud Dashboard and Cloud Warehouse (your own BigQuery or ClickHouse). It is not part of self-hosted d8a.tech yet. The open-source pipeline only flags bots it recognises by user agent: `device_category` is `bot`, with the bot's name in `device_mobile_brand_name`.
+:::
+
+:::tip Best accuracy
+Use the d8a protocol with the extended web tracker, `wtx.min.js`. It adds the browser evidence that catches scripted browsers and AI browser assistants. With GA4 or Matomo tracking only the server evidence applies, so accuracy is lower. For the most complete data in your own warehouse, combine the extended tracker with Cloud Warehouse, for example into BigQuery.
 :::
 
 It labels sessions. It doesn't block, challenge or slow down anyone, and nobody sees a CAPTCHA.
@@ -26,16 +30,16 @@ A session labelled `human` with `low` confidence is a session with no evidence e
 
 ## Session columns
 
-Detection adds six session columns. They are available as dimensions in the dashboard, in Ask AI and through the [MCP connector](/articles/mcp).
+Detection adds six session columns. On Cloud Dashboard they are available as dimensions in the dashboard, in Ask AI and through the [MCP connector](/articles/mcp). On Cloud Warehouse they are written to the sessions in your own BigQuery or ClickHouse, under the same names.
 
 | Column | Values |
 | --- | --- |
 | `session_actor_type` | `human`, `agent` or `bot`. Empty for sessions recorded before detection existed. |
 | `session_actor_category` | The function of the agent or bot, when the evidence supports one: `search_crawler`, `seo_crawler`, `social_preview`, `ai_crawler`, `ai_search`, `user_requested_fetch`, `browser_assistant`, `automated_browser`. |
 | `session_actor_name` | The named client, such as `Googlebot`, `GPTBot`, `ChatGPT-User` or `Claude in Chrome`. Empty when the evidence names no client. |
-| `session_actor_confidence` | `low`, `medium` or `high`. Confidence in the actor type, not a probability. It says nothing about the name. |
+| `session_actor_confidence` | `low`, `medium` or `high`: how strong the evidence for the actor type is. It is a level, not a percentage, and it says nothing about the name. |
 | `session_actor_identification_method` | How the name was established: `declared` (the client named itself, unverified), `ip` (the client's published address range and its claim on the same request) or `inferred` (a client-specific marker seen in the browser). Empty when there is no name. |
-| `session_actor_reasons` | The evidence behind the verdict, in a fixed order: `self_declared`, `verified_crawler_ip`, `browser_agent_marker`, `automation_tools`, `human_like_input`. |
+| `session_actor_reasons` | The evidence behind the actor type, in a fixed order: `self_declared`, `verified_crawler_ip`, `browser_agent_marker`, `automation_tools`, `human_like_input`. The identification method only explains a name; reasons explain every verdict, including sessions with no name. |
 
 ## How a session is classified
 
@@ -75,7 +79,7 @@ When a session has more than one kind of evidence, the most specific wins:
 
 Within the same level, higher confidence wins, then verification by IP. A session with no evidence is `human` with `low` confidence.
 
-Things real visitors also do are never evidence: an open DevTools panel, pasted or dictated text, browser extensions, unusual hardware, GPU or client-hint mismatches, and attribute names on the page (a site's own attributes can contain `selenium` or `webdriver`).
+Some signals are collected but never decide a verdict on their own, because real visitors produce them too: an open DevTools panel, pasted or dictated text, browser extensions, unusual hardware, GPU or client-hint mismatches, and attribute names on the page (a site's own attributes can contain `selenium` or `webdriver`). Alone, they never make a session a bot or an agent.
 
 ## Consent
 
@@ -89,7 +93,12 @@ Bot signals are annotations: they never become events in your reports and never 
 ## Using the data
 
 - **Reports and funnels.** Add **Actor type** as a dimension or filter to see people, agents and bots apart. Break down by **Actor name** and **Identification method** to see which clients visited and how they were identified.
+- **Funnels without the noise.** Break a funnel down by **Actor type**: bots and agents often enter a funnel but almost never convert, so the human rate is the one to report.
+
+  ![A funnel from the pricing page to sign up, broken down by actor type: humans 19.4%, agents 0.8%, bots 0%, overall 14.6%](/img/bot-detection-funnel.webp)
+
 - **AI visibility.** Filter on the `ai_crawler`, `ai_search` and `user_requested_fetch` categories to see which pages AI crawlers index and which pages assistants fetch when someone asks about you.
+- **Your warehouse.** On Cloud Warehouse, group or filter by `session_actor_type`, `session_actor_name` and `session_actor_category` in SQL, for example to keep conversion reports on human sessions or to list the pages AI crawlers read.
 - **Ask AI and your AI chat.** Ask in plain language, for example "How much of last week's traffic was AI agents, and which pages did they read?" or "Which bots visited the pricing page this month?".
 
 ## Limits
@@ -98,4 +107,4 @@ Bot signals are annotations: they never become events in your reports and never 
 - Traffic filters can't drop sessions by actor type yet. Segment them in reports for now; session-level filtering is planned.
 - Browser evidence needs `wtx.min.js`. With GA4 or Matomo tracking, only the user agent and IP evidence apply. Clients that don't run JavaScript, such as most crawlers and AI fetchers, appear only when hits are sent from your server or CDN.
 - A client can lie about its user agent. That's why `declared` names have medium confidence and only IP-verified names have high confidence.
-- Request signatures (Web Bot Auth) are not verified yet. The `signature` identification method is reserved for them.
+- Request signatures (Web Bot Auth) are coming soon. Until then they aren't verified; the `signature` identification method is reserved for them.

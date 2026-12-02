@@ -74,7 +74,7 @@ const config: Config = {
 
   themeConfig: {
     // Replace with your project's social card
-    image: 'img/d8a-social-card.jpg',
+    image: 'img/d8a-social-card-2026.jpg',
     navbar: {
       title: 'd8a.tech',
       logo: {
