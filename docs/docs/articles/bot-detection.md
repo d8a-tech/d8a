@@ -93,6 +93,10 @@ Bot signals are annotations: they never become events in your reports and never 
 ## Using the data
 
 - **Reports and funnels.** Add **Actor type** as a dimension or filter to see people, agents and bots apart. Break down by **Actor name** and **Identification method** to see which clients visited and how they were identified.
+- **Funnels without the noise.** Break a funnel down by **Actor type**: bots and agents often enter a funnel but almost never convert, so the human rate is the one to report.
+
+  ![A funnel from the pricing page to sign up, broken down by actor type: humans 19.4%, agents 0.8%, bots 0%, overall 14.6%](/img/bot-detection-funnel.webp)
+
 - **AI visibility.** Filter on the `ai_crawler`, `ai_search` and `user_requested_fetch` categories to see which pages AI crawlers index and which pages assistants fetch when someone asks about you.
 - **Your warehouse.** On Cloud Warehouse, group or filter by `session_actor_type`, `session_actor_name` and `session_actor_category` in SQL, for example to keep conversion reports on human sessions or to list the pages AI crawlers read.
 - **Ask AI and your AI chat.** Ask in plain language, for example "How much of last week's traffic was AI agents, and which pages did they read?" or "Which bots visited the pricing page this month?".
@@ -103,4 +107,4 @@ Bot signals are annotations: they never become events in your reports and never 
 - Traffic filters can't drop sessions by actor type yet. Segment them in reports for now; session-level filtering is planned.
 - Browser evidence needs `wtx.min.js`. With GA4 or Matomo tracking, only the user agent and IP evidence apply. Clients that don't run JavaScript, such as most crawlers and AI fetchers, appear only when hits are sent from your server or CDN.
 - A client can lie about its user agent. That's why `declared` names have medium confidence and only IP-verified names have high confidence.
-- Request signatures (Web Bot Auth) are not verified yet. The `signature` identification method is reserved for them.
+- Request signatures (Web Bot Auth) are coming soon. Until then they aren't verified; the `signature` identification method is reserved for them.
