@@ -40,6 +40,24 @@ func extractLowCardinalityInnerType(typeStr string) string {
 	return typeStr[15 : len(typeStr)-1]
 }
 
+func isNullableType(typeStr string) bool {
+	return len(typeStr) > 9 && typeStr[:9] == "Nullable(" && typeStr[len(typeStr)-1] == ')'
+}
+
+func extractNullableInnerType(typeStr string) string {
+	// Extract from Nullable(InnerType)
+	return typeStr[9 : len(typeStr)-1]
+}
+
+// hasNullableMetadata checks if metadata contains clickhouse.nullable=true (exactly "true")
+func hasNullableMetadata(metadata arrow.Metadata) bool {
+	if metadata.Len() == 0 {
+		return false
+	}
+	value, found := metadata.GetValue(meta.ClickhouseNullableMetadata)
+	return found && value == "true"
+}
+
 // hasLowCardinalityMetadata checks if metadata contains clickhouse.low_cardinality=true (exactly "true")
 func hasLowCardinalityMetadata(metadata arrow.Metadata) bool {
 	if metadata.Len() == 0 {
