@@ -604,3 +604,102 @@ func TestLowCardinalityStripping(t *testing.T) {
 		assert.Equal(t, "''", chType.DefaultSQLExpression)
 	})
 }
+
+func TestNullableOptIn(t *testing.T) {
+	nullable := arrow.NewMetadata([]string{meta.ClickhouseNullableMetadata}, []string{"true"})
+	float64Type := arrow.PrimitiveTypes.Float64
+	testCases := []struct {
+		name              string
+		arrowType         warehouse.ArrowType
+		expectedType      string
+		expectedModifiers string
+		formatsNilAsNil   bool
+	}{
+		{
+			name:            "opted-in nullable float is Nullable without DEFAULT",
+			arrowType:       warehouse.ArrowType{ArrowDataType: float64Type, Nullable: true, Metadata: nullable},
+			expectedType:    "Nullable(Float64)",
+			formatsNilAsNil: true,
+		},
+		{
+			name:              "nullable float without the flag keeps the DEFAULT mapping",
+			arrowType:         warehouse.ArrowType{ArrowDataType: arrow.PrimitiveTypes.Float64, Nullable: true},
+			expectedType:      "Float64",
+			expectedModifiers: "DEFAULT",
+		},
+		{
+			name:         "flag on a non-nullable field is ignored",
+			arrowType:    warehouse.ArrowType{ArrowDataType: arrow.PrimitiveTypes.Float64, Metadata: nullable},
+			expectedType: "Float64",
+		},
+		{
+			name: "LowCardinality and Nullable combine",
+			arrowType: warehouse.ArrowType{ArrowDataType: arrow.BinaryTypes.String, Nullable: true, Metadata: arrow.NewMetadata(
+				[]string{meta.ClickhouseLowCardinalityMetadata, meta.ClickhouseNullableMetadata}, []string{"true", "true"},
+			)},
+			expectedType:    "LowCardinality(Nullable(String))",
+			formatsNilAsNil: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// given
+			mapper := NewFieldTypeMapper()
+
+			// when
+			chType, err := mapper.ArrowToWarehouse(tc.arrowType)
+
+			// then
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedType, chType.TypeAsString)
+			assert.Equal(t, tc.expectedModifiers, chType.ColumnModifiers)
+			if tc.formatsNilAsNil {
+				formatted, err := chType.Format(nil, tc.arrowType.Metadata)
+				require.NoError(t, err)
+				assert.Nil(t, formatted)
+			}
+		})
+	}
+}
+
+func TestNullableOptInKeepsZeroDistinctFromNil(t *testing.T) {
+	// given
+	chType, err := NewFieldTypeMapper().ArrowToWarehouse(warehouse.ArrowType{
+		ArrowDataType: arrow.PrimitiveTypes.Float64,
+		Nullable:      true,
+		Metadata:      arrow.NewMetadata([]string{meta.ClickhouseNullableMetadata}, []string{"true"}),
+	})
+	require.NoError(t, err)
+
+	// when
+	zero, zeroErr := chType.Format(0.0, arrow.Metadata{})
+	missing, missingErr := chType.Format(nil, arrow.Metadata{})
+
+	// then
+	require.NoError(t, zeroErr)
+	require.NoError(t, missingErr)
+	assert.Equal(t, 0.0, zero)
+	assert.Nil(t, missing)
+}
+
+func TestNullableTypesMapBackToNullableArrowTypes(t *testing.T) {
+	testCases := []struct {
+		chType   string
+		expected arrow.DataType
+	}{
+		{chType: "Nullable(Float64)", expected: arrow.PrimitiveTypes.Float64},
+		{chType: "LowCardinality(Nullable(String))", expected: arrow.BinaryTypes.String},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.chType, func(t *testing.T) {
+			// when
+			arrowType, err := NewFieldTypeMapper().WarehouseToArrow(anyType(tc.chType))
+
+			// then
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected.ID(), arrowType.ArrowDataType.ID())
+			assert.True(t, arrowType.Nullable)
+			assert.True(t, hasNullableMetadata(arrowType.Metadata))
+		})
+	}
+}

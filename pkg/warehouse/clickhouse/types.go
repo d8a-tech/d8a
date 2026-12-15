@@ -636,6 +636,77 @@ func (m *clickhouseLowCardinalityTypeMapper) WarehouseToArrow(
 	return arrowType, nil
 }
 
+// clickhouseNullableTypeMapper stores nullable scalars as Nullable(T) when they opt in with the
+// nullable metadata flag, so NULL stays distinct from the type's default. Reading a schema, it
+// maps any Nullable(T) back to a nullable T with the flag set.
+type clickhouseNullableTypeMapper struct {
+	SubMapper warehouse.FieldTypeMapper[SpecificClickhouseType]
+}
+
+func (m *clickhouseNullableTypeMapper) ArrowToWarehouse(
+	arrowType warehouse.ArrowType,
+) (SpecificClickhouseType, error) {
+	if !arrowType.Nullable || !hasNullableMetadata(arrowType.Metadata) {
+		return SpecificClickhouseType{}, warehouse.NewUnsupportedMappingErr(arrowType.ArrowDataType, ClickhouseMapperName)
+	}
+	switch arrowType.ArrowDataType.(type) {
+	case *arrow.ListType, *arrow.StructType:
+		return SpecificClickhouseType{}, warehouse.NewUnsupportedMappingErr(arrowType.ArrowDataType, ClickhouseMapperName)
+	}
+
+	innerType := arrowType.Copy()
+	innerType.Nullable = false
+	innerType.Metadata = withoutMetadataKey(innerType.Metadata, meta.ClickhouseNullableMetadata)
+	innerMappedType, err := m.SubMapper.ArrowToWarehouse(innerType)
+	if err != nil {
+		return SpecificClickhouseType{}, err
+	}
+
+	return SpecificClickhouseType{
+		TypeAsString: fmt.Sprintf("Nullable(%s)", innerMappedType.TypeAsString),
+		FormatFunc: func(i any, metadata arrow.Metadata) (any, error) {
+			if i == nil {
+				return nil, nil // nolint:nilnil // nil is written as NULL
+			}
+			return innerMappedType.Format(i, metadata)
+		},
+	}, nil
+}
+
+func (m *clickhouseNullableTypeMapper) WarehouseToArrow(
+	warehouseType SpecificClickhouseType,
+) (warehouse.ArrowType, error) {
+	if !isNullableType(warehouseType.TypeAsString) {
+		return warehouse.ArrowType{}, warehouse.NewUnsupportedMappingErr(warehouseType, ClickhouseMapperName)
+	}
+	arrowType, err := m.SubMapper.WarehouseToArrow(anyType(extractNullableInnerType(warehouseType.TypeAsString)))
+	if err != nil {
+		return warehouse.ArrowType{}, err
+	}
+	// Writes map values by the table's own columns, so a physically Nullable column keeps the
+	// opt-in: a missing value is written as NULL, never as the type's default.
+	arrowType.Nullable = true
+	arrowType.Metadata = withMetadataValue(arrowType.Metadata, meta.ClickhouseNullableMetadata, "true")
+	return arrowType, nil
+}
+
+func withMetadataValue(metadata arrow.Metadata, key, value string) arrow.Metadata {
+	stripped := withoutMetadataKey(metadata, key)
+	return arrow.NewMetadata(append(stripped.Keys(), key), append(stripped.Values(), value))
+}
+
+func withoutMetadataKey(metadata arrow.Metadata, removed string) arrow.Metadata {
+	keys := make([]string, 0, metadata.Len())
+	values := make([]string, 0, metadata.Len())
+	for i := 0; i < metadata.Len(); i++ {
+		if metadata.Keys()[i] != removed {
+			keys = append(keys, metadata.Keys()[i])
+			values = append(values, metadata.Values()[i])
+		}
+	}
+	return arrow.NewMetadata(keys, values)
+}
+
 // clickhouseNullabilityAsDefaultMapper converts nullable Arrow fields to NOT NULL with DEFAULT
 // This avoids Nullable storage overhead in ClickHouse while preserving semantic nullability
 type clickhouseNullabilityAsDefaultMapper struct {
@@ -881,10 +952,15 @@ func NewFieldTypeMapper() warehouse.FieldTypeMapper[SpecificClickhouseType] {
 	// nullability-as-default mapper converts nullable scalars to DEFAULT instead of Nullable(...)
 	nullabilityAsDefaultMapper := &clickhouseNullabilityAsDefaultMapper{SubMapper: deferredMapper}
 
-	complexMappers := make([]warehouse.FieldTypeMapper[SpecificClickhouseType], 0, 3+len(baseMappers))
+	// nullable mapper stores opted-in nullable scalars as Nullable(...); it must precede the
+	// nullability-as-default mapper, which would otherwise take every nullable scalar
+	nullableMapper := &clickhouseNullableTypeMapper{SubMapper: deferredMapper}
+
+	complexMappers := make([]warehouse.FieldTypeMapper[SpecificClickhouseType], 0, 4+len(baseMappers))
 	complexMappers = append(complexMappers,
 		arrayMapper,
 		restrictedNestedMapper,
+		nullableMapper,
 		nullabilityAsDefaultMapper,
 	)
 
