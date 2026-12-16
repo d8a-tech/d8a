@@ -44,7 +44,7 @@ func ensureAnnotationBuckets(tx *bolt.Tx) error {
 // still open. The closing bucket is read from the persisted session-to-bucket map, including the
 // marks of this transaction.
 func (b *boltBatchedIOBackend) processAttachRequests(
-	mapBucket, annotationsRoot *bolt.Bucket,
+	sessionsBucket, mapBucket, annotationsRoot *bolt.Bucket,
 	requests []*protosessions.AppendHitsToProtoSessionRequest,
 	encoded []encodedAppend,
 	responses []*protosessions.AppendHitsToProtoSessionResponse,
@@ -54,12 +54,14 @@ func (b *boltBatchedIOBackend) processAttachRequests(
 		if responses[i] != nil || outcomes.errs[i] != nil || len(request.Annotations) == 0 {
 			continue
 		}
-		outcomes.attached[i], outcomes.errs[i] = b.attach(mapBucket, annotationsRoot, request, encoded[i].annotations)
+		outcomes.attached[i], outcomes.errs[i] = b.attach(
+			sessionsBucket, mapBucket, annotationsRoot, request, encoded[i].annotations,
+		)
 	}
 }
 
 func (b *boltBatchedIOBackend) attach(
-	mapBucket, annotationsRoot *bolt.Bucket,
+	sessionsBucket, mapBucket, annotationsRoot *bolt.Bucket,
 	request *protosessions.AppendHitsToProtoSessionRequest,
 	encoded [][]byte,
 ) ([]bool, error) {
@@ -69,6 +71,9 @@ func (b *boltBatchedIOBackend) attach(
 		return attached, nil
 	}
 	closingBucket := int64(binary.BigEndian.Uint64(closing)) //nolint:gosec // bucket IDs are always positive
+	maxCount, maxBytes := protosessions.AnnotationLimits(
+		ordinaryHitCount(sessionsBucket.Bucket(b.protoSessionKey(request.ProtoSessionID))),
+	)
 	stored := annotationsRoot.Bucket(b.annotationsKey(request.ProtoSessionID))
 	count, size := 0, 0
 	if stored != nil {
@@ -98,8 +103,7 @@ func (b *boltBatchedIOBackend) attach(
 			continue
 		}
 		// Over the limits (including a single annotation larger than the byte budget): dropped.
-		if count >= protosessions.MaxAnnotationsPerProtoSession ||
-			size+len(annotation) > protosessions.MaxAnnotationBytesPerProtoSession {
+		if count >= maxCount || size+len(annotation) > maxBytes {
 			continue
 		}
 		if err := stored.Put([]byte(id), annotation); err != nil {
@@ -110,6 +114,16 @@ func (b *boltBatchedIOBackend) attach(
 		attached[j] = true
 	}
 	return attached, nil
+}
+
+// countKeys counts a bucket's keys.
+func countKeys(bucket *bolt.Bucket) uint64 {
+	var count uint64
+	c := bucket.Cursor()
+	for k, _ := c.First(); k != nil; k, _ = c.Next() {
+		count++
+	}
+	return count
 }
 
 // copyAnnotations copies a proto-session's stored annotations, if any, into the map (values are

@@ -195,7 +195,9 @@ func (b *boltBatchedIOBackend) HandleBatch(
 
 		b.processAppendRequests(sessionsBucket, appendHitsRequests, encoded, appendResponses, appended)
 		b.processMarkRequests(bucketsBucket, mapBucket, markReqs, markResponses, mapUpdates)
-		b.processAttachRequests(mapBucket, annotationsRoot, appendHitsRequests, encoded, appendResponses, appended)
+		b.processAttachRequests(
+			sessionsBucket, mapBucket, annotationsRoot, appendHitsRequests, encoded, appendResponses, appended,
+		)
 		b.processGetRequests(sessionsBucket, annotationsRoot, getProtoSessionHitsRequests, getResponses, gets)
 
 		if b.beforeCommit != nil {
@@ -338,13 +340,37 @@ func (b *boltBatchedIOBackend) encodeHits(hitsToEncode []*hits.Hit) ([][]byte, e
 	return encodedHits, nil
 }
 
+// appendEncodedHitsToBucket stores a proto-session's hits, keyed by their encoding, and keeps the
+// count of distinct ones in the bucket's sequence (see ordinaryHitCount).
 func (b *boltBatchedIOBackend) appendEncodedHitsToBucket(bucket *bolt.Bucket, encodedHits [][]byte) error {
+	count := ordinaryHitCount(bucket)
+	var added uint64
 	for _, encodedHit := range encodedHits {
+		if bucket.Get(encodedHit) != nil {
+			continue // the same hit again, e.g. from a retried task
+		}
 		if err := bucket.Put(encodedHit, []byte{1}); err != nil {
 			return err
 		}
+		added++
 	}
-	return nil
+	if added == 0 {
+		return nil
+	}
+	return bucket.SetSequence(count + added)
+}
+
+// ordinaryHitCount returns how many distinct ordinary hits a proto-session's bucket holds. The
+// count is kept in the bucket's sequence, so reading it does not walk the hits; a bucket written
+// before the count was kept has sequence 0 and is counted once, on its next append.
+func ordinaryHitCount(bucket *bolt.Bucket) uint64 {
+	if bucket == nil {
+		return 0
+	}
+	if count := bucket.Sequence(); count > 0 {
+		return count
+	}
+	return countKeys(bucket)
 }
 
 // processGetRequests copies a proto-session's hits and attached annotations.

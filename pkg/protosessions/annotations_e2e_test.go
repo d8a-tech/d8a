@@ -3,6 +3,7 @@ package protosessions_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -572,4 +573,34 @@ func TestTheSameOwnerInTwoPropertiesIsEvictedIndependently(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return p.countKeys("annotations.v2") == 0 && p.countKeys("protosessions") == 0
 	}, 5*time.Second, 5*time.Millisecond)
+}
+
+func TestALongMultiPageSessionKeepsEveryAnnotation(t *testing.T) {
+	// given: 26 page loads, 10 s apart, each with one page view and three annotations (bot
+	// environment, bot behaviour and web vitals): 78 annotations, above the 64 of a session
+	// without ordinary activity
+	p := newPipeline(t)
+	wantAnnotations := make([]string, 0, 26*3)
+	for page := range 26 {
+		at := page * 10
+		p.send(hitAt("a", fmt.Sprintf("view-%02d", page), at))
+		for _, kind := range []string{"env", "behaviour", "vitals"} {
+			id := fmt.Sprintf("%s-%02d", kind, page)
+			p.send(annotationAt("a", id, at+1))
+			wantAnnotations = append(wantAnnotations, id)
+		}
+	}
+
+	// when
+	closed := p.closeUpTo(1000, 1)
+
+	// then
+	require.Len(t, closed, 1)
+	var got []string
+	for _, h := range closed[0] {
+		if h.Annotation {
+			got = append(got, h.ID)
+		}
+	}
+	assert.ElementsMatch(t, wantAnnotations, got)
 }
