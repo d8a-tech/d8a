@@ -104,6 +104,7 @@ Bot signals are annotations: they never become events in your reports and never 
 ## Limits
 
 - Sessions are labelled when they close, not in real time.
+- Bot signals are kept per session up to a budget that grows with the session's activity, so long sessions keep their evidence. A client that sends signals without any page views or events gets a small fixed budget.
 - Traffic filters can't drop sessions by actor type yet. Segment them in reports for now; session-level filtering is planned.
 - Browser evidence needs `wtx.min.js`. With GA4 or Matomo tracking, only the user agent and IP evidence apply. Clients that don't run JavaScript, such as most crawlers and AI fetchers, appear only when hits are sent from your server or CDN.
 - A client can lie about its user agent. That's why `declared` names have medium confidence and only IP-verified names have high confidence.

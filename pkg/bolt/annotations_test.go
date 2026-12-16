@@ -229,7 +229,7 @@ func TestAttachingAnnotationsIsIdempotentAndBounded(t *testing.T) {
 
 	// when: the same annotation again (a retried task), then more than the limit
 	again := f.attach(sessionID, 5, []int64{6}, first)
-	many := make([]*hits.Hit, protosessions.MaxAnnotationsPerProtoSession)
+	many := make([]*hits.Hit, protosessions.AnnotationCountFloor)
 	buckets := make([]int64, len(many))
 	for i := range many {
 		many[i] = annotation(fmt.Sprintf("b%d", i))
@@ -245,8 +245,8 @@ func TestAttachingAnnotationsIsIdempotentAndBounded(t *testing.T) {
 			accepted++
 		}
 	}
-	assert.Equal(t, protosessions.MaxAnnotationsPerProtoSession-1, accepted)
-	assert.Len(t, f.snapshotAnnotations(sessionID), protosessions.MaxAnnotationsPerProtoSession)
+	assert.Equal(t, protosessions.AnnotationCountFloor-1, accepted)
+	assert.Len(t, f.snapshotAnnotations(sessionID), protosessions.AnnotationCountFloor)
 }
 
 func TestAttachingAnnotationsRespectsTheByteLimit(t *testing.T) {
@@ -254,7 +254,7 @@ func TestAttachingAnnotationsRespectsTheByteLimit(t *testing.T) {
 	f := newAnnotationFixture(t)
 	f.openSession(sessionID, 10)
 	big := annotation("big")
-	big.EventName = strings.Repeat("x", protosessions.MaxAnnotationBytesPerProtoSession)
+	big.EventName = strings.Repeat("x", protosessions.AnnotationByteFloor)
 
 	// when
 	attached := f.attach(sessionID, 5, []int64{6, 6}, big, annotation("small"))
@@ -459,7 +459,7 @@ func TestAttachingAnnotationsStoresPayloadsLargerThanABoltKey(t *testing.T) {
 	encoded, err := f.backend.encodeHits([]*hits.Hit{hit})
 	require.NoError(t, err)
 	require.Greater(t, len(encoded[0]), bolt.MaxKeySize)
-	require.Less(t, len(encoded[0]), protosessions.MaxAnnotationBytesPerProtoSession)
+	require.Less(t, len(encoded[0]), protosessions.AnnotationByteFloor)
 
 	// when
 	attached := f.attach(sessionID, 5, []int64{6}, hit)
