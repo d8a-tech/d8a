@@ -5,9 +5,9 @@ import (
 	"fmt"
 
 	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/archbottle/dd2/pkg/detector"
 	"github.com/d8a-tech/d8a/pkg/columns"
 	"github.com/d8a-tech/d8a/pkg/schema"
+	"github.com/d8a-tech/dd2/v2/pkg/detector"
 )
 
 func deviceColumn(

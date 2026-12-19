@@ -7,11 +7,11 @@ require (
 	cloud.google.com/go/storage v1.71.1
 	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
 	github.com/apache/arrow-go/v18 v18.9.0
-	github.com/archbottle/dd2 v1.2.0
 	github.com/aws/aws-sdk-go-v2 v1.49.1
 	github.com/aws/aws-sdk-go-v2/config v1.33.28
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.9
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.2
+	github.com/d8a-tech/dd2/v2 v2.0.0
 	github.com/dgraph-io/ristretto/v2 v2.4.2
 	github.com/expr-lang/expr v1.18.1
 	github.com/fasthttp/router v1.5.4
