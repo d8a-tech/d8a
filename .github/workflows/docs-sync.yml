@@ -36,8 +36,7 @@ jobs:
           go run main.go config-docs | tee -a docs/docs/articles/config.md >> docs/i18n/nl/docusaurus-plugin-content-docs/current/articles/config.md
 
       - name: Sync to the documentation portal
-        uses: d8a-tech/docs/.github/actions/sync@docs-sync
+        uses: d8a-tech/docs/.github/actions/sync@master
         with:
-          ref: docs-sync
           push: ${{ github.event_name == 'push' }}
           deploy-key: ${{ secrets.DOCS_DEPLOY_KEY }}
