@@ -1,0 +1,43 @@
+name: Documentation portal
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'docs-manifest.yaml'
+      - '.github/workflows/docs-sync.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "docs-sync-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # The same pages as in docs.yml.
+      - name: Generate schema and configuration documentation
+        run: |
+          go run main.go columns --property-id=1337 --protocol=ga4 --output=markdown >> docs/docs/articles/database-schema/ga4-d8a.md
+          go run main.go columns --property-id=1337 --protocol=matomo --output=markdown >> docs/docs/articles/database-schema/matomo.md
+          go run main.go config-docs | tee -a docs/docs/articles/config.md >> docs/i18n/nl/docusaurus-plugin-content-docs/current/articles/config.md
+
+      - name: Sync to the documentation portal
+        uses: d8a-tech/docs/.github/actions/sync@docs-sync
+        with:
+          ref: docs-sync
+          push: ${{ github.event_name == 'push' }}
+          deploy-key: ${{ secrets.DOCS_DEPLOY_KEY }}
