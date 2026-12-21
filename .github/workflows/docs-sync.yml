@@ -28,12 +28,13 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # The same pages as in docs.yml.
+      # The Dutch configuration page stays English, but it must be a localized page so that
+      # the relative links in the generated content resolve within the nl locale.
       - name: Generate schema and configuration documentation
         run: |
-          go run main.go columns --property-id=1337 --protocol=ga4 --output=markdown >> docs/docs/articles/database-schema/ga4-d8a.md
-          go run main.go columns --property-id=1337 --protocol=matomo --output=markdown >> docs/docs/articles/database-schema/matomo.md
-          go run main.go config-docs | tee -a docs/docs/articles/config.md >> docs/i18n/nl/docusaurus-plugin-content-docs/current/articles/config.md
+          go run main.go columns --property-id=1337 --protocol=ga4 --output=markdown >> docs/articles/database-schema/ga4-d8a.md
+          go run main.go columns --property-id=1337 --protocol=matomo --output=markdown >> docs/articles/database-schema/matomo.md
+          go run main.go config-docs | tee -a docs/articles/config.md >> docs/i18n/nl/articles/config.md
 
       - name: Sync to the documentation portal
         uses: d8a-tech/docs/.github/actions/sync@master

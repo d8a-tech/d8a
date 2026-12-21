@@ -1,4 +1,4 @@
-<img src="./docs/static/img/logo-wide.svg" alt="d8a.tech logo" />
+<img src="./docs/img/logo-wide.svg" alt="d8a.tech logo" />
 
 # d8a.tech: open-source web analytics, ready for AI
 
@@ -41,7 +41,7 @@ flowchart LR
 
 ## When Data Lands
 
-<img src="./docs/static/img/session-timeline.png" alt="Timeline of one visit: events are collected as they happen, the session closes after the inactivity window, and events plus session columns are written to the warehouse at once" />
+<img src="./docs/img/session-timeline.png" alt="Timeline of one visit: events are collected as they happen, the session closes after the inactivity window, and events plus session columns are written to the warehouse at once" />
 
 Sessions are built on the backend. Once a visit has been inactive for the session timeout (30 minutes by default, configurable with `sessions.timeout`), the session closes and all of its events, plus the finished session columns, are written to your warehouse at once. Every row is final when it arrives.
 
@@ -81,18 +81,18 @@ The built-in dashboard and Ask AI are part of the [d8a.tech Cloud Dashboard plan
 <table>
   <tr>
     <td>
-      <a href="./docs/static/img/cloud-dashboard-dark.png" target="_blank">
-        <img src="./docs/static/img/cloud-dashboard-dark.png" alt="d8a.tech Cloud dashboard, dark mode" width="260" />
+      <a href="./docs/img/cloud-dashboard-dark.png" target="_blank">
+        <img src="./docs/img/cloud-dashboard-dark.png" alt="d8a.tech Cloud dashboard, dark mode" width="260" />
       </a>
     </td>
     <td>
-      <a href="./docs/static/img/cloud-dashboard-light.png" target="_blank">
-        <img src="./docs/static/img/cloud-dashboard-light.png" alt="d8a.tech Cloud dashboard, light mode" width="260" />
+      <a href="./docs/img/cloud-dashboard-light.png" target="_blank">
+        <img src="./docs/img/cloud-dashboard-light.png" alt="d8a.tech Cloud dashboard, light mode" width="260" />
       </a>
     </td>
     <td>
-      <a href="./docs/static/img/cloud-ask-ai-funnel.png" target="_blank">
-        <img src="./docs/static/img/cloud-ask-ai-funnel.png" alt="Ask AI building a funnel from the warehouse schema" width="260" />
+      <a href="./docs/img/cloud-ask-ai-funnel.png" target="_blank">
+        <img src="./docs/img/cloud-ask-ai-funnel.png" alt="Ask AI building a funnel from the warehouse schema" width="260" />
       </a>
     </td>
   </tr>
@@ -110,18 +110,18 @@ These reports are built on d8a data in Data Studio, using the [prebuilt Data Stu
 <table>
   <tr>
     <td>
-      <a href="./docs/static/img/reporting-overview.png" target="_blank">
-        <img src="./docs/static/img/reporting-overview.png" alt="Overview report" width="260" />
+      <a href="./docs/img/reporting-overview.png" target="_blank">
+        <img src="./docs/img/reporting-overview.png" alt="Overview report" width="260" />
       </a>
     </td>
     <td>
-      <a href="./docs/static/img/reporting-location.png" target="_blank">
-        <img src="./docs/static/img/reporting-location.png" alt="Location report" width="260" />
+      <a href="./docs/img/reporting-location.png" target="_blank">
+        <img src="./docs/img/reporting-location.png" alt="Location report" width="260" />
       </a>
     </td>
     <td>
-      <a href="./docs/static/img/reporting-ecommerce.png" target="_blank">
-        <img src="./docs/static/img/reporting-ecommerce.png" alt="Ecommerce report" width="260" />
+      <a href="./docs/img/reporting-ecommerce.png" target="_blank">
+        <img src="./docs/img/reporting-ecommerce.png" alt="Ecommerce report" width="260" />
       </a>
     </td>
   </tr>

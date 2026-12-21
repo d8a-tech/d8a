@@ -8,7 +8,7 @@ D8A is a GA4-compatible analytics pipeline written in Go. It ingests HTTP tracki
 
 ## Package layout and data flow
 
-Core packages (see `docs/docs/articles/technical-deep-dive.md`):
+Core packages (see `docs/articles/technical-deep-dive.md`):
 
 - `pkg/receiver`: Receives HTTP requests, selects a `protocol.Protocol`, builds `hits.Hit`, and pushes hits into `receiver.Storage`.
 - `pkg/worker`: Generic task system with `Publisher`, `Consumer`, `Task`, a `Worker` that maps task types to handlers, and optional middlewares.
@@ -81,4 +81,4 @@ Lint command (from the service directory): `~/go/bin/golangci-lint run ./... -c 
 ## Documentation style
 
 - Code comments: short, non-obvious, no assumptions not present nearby.
-- `docs/docs/**` headings: start with a capital letter; preserve proper names/acronyms; keep step labels like `Step 1: ...`; otherwise use sentence case.
+- `docs/**` headings: start with a capital letter; preserve proper names/acronyms; keep step labels like `Step 1: ...`; otherwise use sentence case.
