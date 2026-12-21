@@ -8,7 +8,7 @@ D8A is a GA4-compatible analytics pipeline written in Go. It ingests HTTP tracki
 
 ## Package layout and data flow
 
-Core packages (see `docs/articles/technical-deep-dive.md`):
+Core packages (see `docs/technical-deep-dive.md`):
 
 - `pkg/receiver`: Receives HTTP requests, selects a `protocol.Protocol`, builds `hits.Hit`, and pushes hits into `receiver.Storage`.
 - `pkg/worker`: Generic task system with `Publisher`, `Consumer`, `Task`, a `Worker` that maps task types to handlers, and optional middlewares.

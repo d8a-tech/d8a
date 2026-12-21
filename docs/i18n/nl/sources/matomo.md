@@ -10,10 +10,6 @@ Deze gids laat twee manieren zien om de Matomo-tracker met d8a te gebruiken:
 
 Bronconcept: [Matomo - Multiple Matomo trackers](https://developer.matomo.org/guides/tracking-javascript-guide#multiple-piwik-trackers).
 
-:::warning
-Ingestie via het Matomo-protocol wordt momenteel alleen ondersteund in d8a OSS. Cloud-ondersteuning komt binnenkort.
-:::
-
 ## Optie 1: Meerdere trackers (behoud Matomo en verzend naar d8a)
 
 Gebruik deze opstelling wanneer:

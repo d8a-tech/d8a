@@ -3,7 +3,7 @@
 # d8a.tech: open-source web analytics, ready for AI
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Docs](https://img.shields.io/badge/docs-docs.d8a.tech-1F7AE0.svg)](https://docs.d8a.tech/getting-started)
+[![Docs](https://img.shields.io/badge/docs-docs.d8a.tech-1F7AE0.svg)](https://docs.d8a.tech/oss/getting-started)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2.svg)](https://discord.gg/EegbcdsWUc)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)](https://github.com/d8a-tech/d8a/issues)
 
@@ -31,9 +31,9 @@ flowchart LR
 
 - **Keep your tracking.** d8a speaks the GA4 and Matomo tracking protocols. Duplicate your GA4 requests to d8a and keep GA4 running, redirect them to d8a instead of Google, or switch to the d8a web tracker, a drop-in replacement for `gtag.js`.
 - **Sessions built on the backend.** Hits are grouped into sessions server-side, with a configurable inactivity timeout (30 minutes by default) and split rules for campaign changes, user ID changes, maximum duration and maximum events. Each session, with all its events, is written to the warehouse the moment it closes.
-- **A flat, documented schema.** Events and sessions land as flat columns, ready for reporting, with no `UNNEST`. Custom parameters can be mapped to their own columns. Every column carries its own documentation, and the [schema reference](https://docs.d8a.tech/articles/database-schema) is generated from it.
+- **A flat, documented schema.** Events and sessions land as flat columns, ready for reporting, with no `UNNEST`. Custom parameters can be mapped to their own columns. Every column carries its own documentation, and the [schema reference](https://docs.d8a.tech/oss/database-schema) is generated from it.
 - **Raw signals included.** Click IDs (`gclid`, `gbraid`, `wbraid`, `dclid`, `srsltid`, `fbclid`, `msclkid`) get dedicated columns, and the full landing URL keeps any other click ID queryable. IP addresses can be stored in full or masked at one of four levels.
-- **Attribution and filtering.** Source and medium are derived from click IDs, referrers (search, social, email, video and AI assistants) and UTM parameters. Expression-based [traffic filters](https://docs.d8a.tech/articles/traffic-filtering) exclude internal traffic or bots, with a test mode.
+- **Attribution and filtering.** Source and medium are derived from click IDs, referrers (search, social, email, video and AI assistants) and UTM parameters. Expression-based [traffic filters](https://docs.d8a.tech/oss/traffic-filtering) exclude internal traffic or bots, with a test mode.
 - **Your storage.** Write directly to Google BigQuery or ClickHouse, or to CSV or Parquet files on S3, MinIO, GCS or a local filesystem.
 - **Deploy where your policy requires.** Run it on-premises or in your own cloud. The `--airgapped` flag disables built-in outbound integrations.
 - **Ready for AI.** One row per event, sessions already built and every column documented, so an agent spends its steps on the answer instead of unnesting arrays. In d8a.tech Cloud, ask in plain language with Ask AI, or connect Claude, ChatGPT or any MCP client.
@@ -57,7 +57,7 @@ Typical reasons teams choose it:
 
 ## Capacity
 
-Receivers scale out; session processing runs on a single worker that scales vertically. The [production operations guide](https://docs.d8a.tech/articles/production-operations) documents roughly 7,000 requests per second (about 7 billion events a month) on a machine with 16 cores and 30 GB of RAM, and about 100 million events a month on 2 CPUs and 4 GB of RAM.
+Receivers scale out; session processing runs on a single worker that scales vertically. The [production operations guide](https://docs.d8a.tech/oss/production-operations) documents roughly 7,000 requests per second (about 7 billion events a month) on a machine with 16 cores and 30 GB of RAM, and about 100 million events a month on 2 CPUs and 4 GB of RAM.
 
 ## Open Source and d8a.tech Cloud
 
@@ -67,8 +67,8 @@ This repository is the full collection and processing pipeline. It ships without
 
 - a built-in dashboard with goals, funnels, journeys and custom reports;
 - Ask AI, which answers plain-language questions from your data without sending it to third-party AI providers;
-- the [MCP connector](https://docs.d8a.tech/articles/mcp) for Claude, ChatGPT and any MCP client, read and write with every change previewed for your approval;
-- [bot and AI agent detection](https://docs.d8a.tech/articles/bot-detection): every session labelled human, AI agent or bot, with the client's name, a confidence and the reasons.
+- the [MCP connector](https://docs.d8a.tech/cloud/mcp) for Claude, ChatGPT and any MCP client, read and write with every change previewed for your approval;
+- [bot and AI agent detection](https://docs.d8a.tech/cloud/bot-detection): every session labelled human, AI agent or bot, with the client's name, a confidence and the reasons.
 
 The Cloud Warehouse plan, free up to 30M events a month, writes to your own BigQuery or ClickHouse and comes with the prebuilt Data Studio dashboard. Bot and AI agent detection is included there too: the same session columns land in your tables, most accurate with the d8a.tech web tracker. See [pricing](https://d8a.tech/pricing) for the support package and Enterprise options.
 
@@ -140,7 +140,7 @@ Start for free at [app.d8a.tech](https://app.d8a.tech/auth/signup).
 
 ### Production setup (Docker)
 
-See the [Getting started guide](https://docs.d8a.tech/getting-started) and the [production operations guide](https://docs.d8a.tech/articles/production-operations).
+See the [Getting started guide](https://docs.d8a.tech/oss/getting-started) and the [production operations guide](https://docs.d8a.tech/oss/production-operations).
 
 ### Local development (from source)
 
@@ -166,13 +166,13 @@ go test ./...
 
 ## Documentation
 
-- [Getting started](https://docs.d8a.tech/getting-started)
-- [Database schema and columns](https://docs.d8a.tech/articles/database-schema)
-- [Traffic attribution](https://docs.d8a.tech/articles/traffic-attribution)
-- [MCP connector](https://docs.d8a.tech/articles/mcp) (Cloud)
-- [Bot and agent detection](https://docs.d8a.tech/articles/bot-detection) (Cloud)
-- [Setting up tracking with an AI agent](https://docs.d8a.tech/articles/ai-agent-setup)
-- [Technical deep dive](https://docs.d8a.tech/articles/technical-deep-dive)
+- [Getting started](https://docs.d8a.tech/oss/getting-started)
+- [Database schema and columns](https://docs.d8a.tech/oss/database-schema)
+- [Traffic attribution](https://docs.d8a.tech/oss/traffic-attribution)
+- [MCP connector](https://docs.d8a.tech/cloud/mcp) (Cloud)
+- [Bot and agent detection](https://docs.d8a.tech/cloud/bot-detection) (Cloud)
+- [Setting up tracking with an AI agent](https://docs.d8a.tech/oss/ai-agent-setup)
+- [Technical deep dive](docs/technical-deep-dive.md)
 - [Glossary of analytics terms](https://d8a.tech/glossary/)
 
 ## AI Usage Disclaimer

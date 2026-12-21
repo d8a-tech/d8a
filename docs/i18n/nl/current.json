@@ -3,10 +3,6 @@
     "message": "Next",
     "description": "The label for version current"
   },
-  "sidebar.defaultSidebar.category.Articles": {
-    "message": "Artikelen",
-    "description": "The label for category 'Articles' in sidebar 'defaultSidebar'"
-  },
   "sidebar.defaultSidebar.category.Sources": {
     "message": "Bronnen",
     "description": "The label for category 'Sources' in sidebar 'defaultSidebar'"
