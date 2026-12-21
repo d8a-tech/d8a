@@ -1,0 +1,44 @@
+# What this repository publishes on the documentation portal.
+# Format: https://github.com/d8a-tech/docs#synced-pages
+# docs.d8a.tech is built from docs/ and does not use this file.
+owner: oss
+
+map:
+  docs/docs/**: /oss/
+  docs/i18n/nl/docusaurus-plugin-content-docs/current/**: /i18n/nl/docusaurus-plugin-content-docs/current/
+  docs/i18n/nl/docusaurus-plugin-content-docs/current.json:
+    - /i18n/nl/docusaurus-plugin-content-docs/
+    - /i18n/nl/docusaurus-plugin-content-docs-cloud/
+
+  docs/static/img/bot-detection-funnel.webp: /static/img/
+  docs/static/img/mcp-consent.png: /static/img/
+
+  # Pages that also apply to Cloud are copied to both sections.
+  docs/docs/articles/ai-agent-setup.md: [/oss/articles/, /cloud/]
+  docs/docs/articles/bot-detection.md: [/oss/articles/, /cloud/]
+  docs/docs/articles/glossary.md: [/oss/articles/, /cloud/]
+  docs/docs/articles/mcp.md: [/oss/articles/, /cloud/]
+  docs/docs/articles/traffic-attribution.md: [/oss/articles/, /cloud/]
+  docs/docs/articles/traffic-filtering.md: [/oss/articles/, /cloud/]
+  docs/docs/articles/database-schema/ga4-d8a.md: [/oss/articles/database-schema/, /cloud/database-schema/]
+  docs/docs/articles/database-schema/index.md: [/oss/articles/database-schema/, /cloud/database-schema/]
+  docs/docs/articles/sources/**: [/oss/articles/sources/, /cloud/sources/]
+  # Cloud does not accept the Matomo protocol yet.
+  docs/docs/articles/sources/matomo.md: /oss/articles/sources/
+
+  docs/i18n/nl/docusaurus-plugin-content-docs/current/articles/glossary.md:
+    - /i18n/nl/docusaurus-plugin-content-docs/current/articles/
+    - /i18n/nl/docusaurus-plugin-content-docs-cloud/current/
+  docs/i18n/nl/docusaurus-plugin-content-docs/current/articles/traffic-attribution.md:
+    - /i18n/nl/docusaurus-plugin-content-docs/current/articles/
+    - /i18n/nl/docusaurus-plugin-content-docs-cloud/current/
+  docs/i18n/nl/docusaurus-plugin-content-docs/current/articles/traffic-filtering.md:
+    - /i18n/nl/docusaurus-plugin-content-docs/current/articles/
+    - /i18n/nl/docusaurus-plugin-content-docs-cloud/current/
+  docs/i18n/nl/docusaurus-plugin-content-docs/current/articles/database-schema/index.md:
+    - /i18n/nl/docusaurus-plugin-content-docs/current/articles/database-schema/
+    - /i18n/nl/docusaurus-plugin-content-docs-cloud/current/database-schema/
+  docs/i18n/nl/docusaurus-plugin-content-docs/current/articles/sources/**:
+    - /i18n/nl/docusaurus-plugin-content-docs/current/articles/sources/
+    - /i18n/nl/docusaurus-plugin-content-docs-cloud/current/sources/
+  docs/i18n/nl/docusaurus-plugin-content-docs/current/articles/sources/matomo.md: /i18n/nl/docusaurus-plugin-content-docs/current/articles/sources/
