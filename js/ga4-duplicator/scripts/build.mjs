@@ -68,11 +68,19 @@ async function main() {
     },
     {
       src: "dist/gd.min.js",
-      dest: "../../docs/docs/articles/sources/ga4-duplicator/gd.min.js",
+      dest: "../../docs/articles/sources/ga4-duplicator/gd.min.js",
     },
     {
       src: "dist/gd.js",
-      dest: "../../docs/docs/articles/sources/ga4-duplicator/gd.js",
+      dest: "../../docs/articles/sources/ga4-duplicator/gd.js",
+    },
+    {
+      src: "dist/gd.min.js",
+      dest: "../../docs/i18n/nl/articles/sources/ga4-duplicator/gd.min.js",
+    },
+    {
+      src: "dist/gd.js",
+      dest: "../../docs/i18n/nl/articles/sources/ga4-duplicator/gd.js",
     },
     {
       src: "dist/gd.js.map",
