@@ -1,8 +1,16 @@
 name: Documentation portal
 
 on:
+  # Go code generates the schema and configuration pages.
   push:
     branches: [ master ]
+    paths:
+      - 'docs/**'
+      - 'docs-manifest.yaml'
+      - '.github/workflows/docs-sync.yml'
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
   pull_request:
     paths:
       - 'docs/**'
