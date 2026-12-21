@@ -91,7 +91,7 @@ type Hit struct {
 
 In feite wikkelt het alle velden van het HTTP-verzoek in, met wat aanvullende info die bruikbaar is voor de volgende pipeline-stappen, namelijk:
 
-* `ClientID`, die uitgebreid wordt beschreven in [identifiers](/nl/articles/glossary). In essentie is het een unieke, (op zichzelf) anonieme identifier van een client, opgeslagen aan de clientzijde (bijvoorbeeld met cookies) en gebruikt om de client over meerdere verzoeken heen te identificeren. De `ClientID` wordt later gebruikt om individuele hits in proto-sessions te verbinden en ook voor partitionering (in d8a cloud).
+* `ClientID`, die uitgebreid wordt beschreven in [identifiers](/nl/glossary). In essentie is het een unieke, (op zichzelf) anonieme identifier van een client, opgeslagen aan de clientzijde (bijvoorbeeld met cookies) en gebruikt om de client over meerdere verzoeken heen te identificeren. De `ClientID` wordt later gebruikt om individuele hits in proto-sessions te verbinden en ook voor partitionering (in d8a cloud).
 * `PropertyID`, een unieke identifier van een property, zoals GA4 die opvat. Andere protocollen zijn gedwongen de GA4-nomenclatuur te gebruiken, maar mogen de analoge identifiers in dit veld opslaan (zoals `Matomo` dat `idSite` gebruikt). Latere pipeline-stappen gebruiken de `PropertyID` in hun configuratie om de entiteiten op te halen die voor een gegeven property kunnen worden geconfigureerd, zoals:
 	* tabelindeling (één samengevoegde tabel of aparte tabellen voor sessions en events)
 	* tabelkolommen

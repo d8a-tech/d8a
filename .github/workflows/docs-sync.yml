@@ -31,18 +31,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The manifest's generate commands run Go.
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-
-      # The Dutch configuration page stays English, but it must be a localized page so that
-      # the relative links in the generated content resolve within the nl locale.
-      - name: Generate schema and configuration documentation
-        run: |
-          go run main.go columns --property-id=1337 --protocol=ga4 --output=markdown >> docs/articles/database-schema/ga4-d8a.md
-          go run main.go columns --property-id=1337 --protocol=matomo --output=markdown >> docs/articles/database-schema/matomo.md
-          go run main.go config-docs | tee -a docs/articles/config.md >> docs/i18n/nl/articles/config.md
 
       - name: Sync to the documentation portal
         uses: d8a-tech/docs/.github/actions/sync@master

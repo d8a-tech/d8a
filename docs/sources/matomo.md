@@ -10,10 +10,6 @@ This guide shows two ways to use the Matomo tracker with d8a:
 
 Source concept: [Matomo - Multiple Matomo trackers](https://developer.matomo.org/guides/tracking-javascript-guide#multiple-piwik-trackers).
 
-:::warning
-Matomo protocol ingestion is currently supported only in d8a OSS. Cloud support is coming soon.
-:::
-
 ## Option 1: Multiple trackers (keep Matomo and send to d8a)
 
 Use this setup when:
