@@ -93,7 +93,7 @@ jobs:
 
   web-tracker-e2e:
     name: JS web-tracker (browser tests)
-    timeout-minutes: 15
+    timeout-minutes: 10
     runs-on: ubuntu-latest
 
     steps:
@@ -110,11 +110,17 @@ jobs:
         working-directory: js/web-tracker
         run: npm ci
 
-      - name: Install browsers
-        working-directory: js/web-tracker
-        run: npx playwright install --with-deps chromium firefox webkit
-
-      # Builds first, so the tests run the current source.
+      # Playwright's image has the browsers, for the version in package.json. The script builds
+      # first, so the tests run the current source.
       - name: Browser tests
-        working-directory: js/web-tracker
-        run: npm run test:e2e
+        run: |
+          version=$(node -p "require('./js/web-tracker/package.json').devDependencies['@playwright/test']")
+          docker run --rm \
+            --ipc=host \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e CI=true \
+            -v "${{ github.workspace }}":/workspace \
+            -w /workspace/js/web-tracker \
+            "mcr.microsoft.com/playwright:v${version}-noble" \
+            npm run test:e2e
