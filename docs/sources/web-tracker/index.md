@@ -24,7 +24,7 @@ Paste this code as high in the `<head>` of the page as possible:
 
   d8a('js', new Date());
   d8a('config', '<property_id>', {
-    server_container_url: 'https://global.t.d8a.tech/<property_id>/d/c'
+    server_container_url: 'https://example.org/d/c'
   });
 </script>
 ```
@@ -51,7 +51,7 @@ if (!d8a) throw new Error('d8a is not installed');
 
 d8a('js', new Date());
 d8a('config', '<property_id>', {
-  server_container_url: 'https://global.t.d8a.tech/<property_id>/d/c'
+  server_container_url: 'https://example.org/d/c'
 });
 ```
 
@@ -66,8 +66,7 @@ By default, `send_page_view` is enabled, so the tracker will send a `page_view`.
 ## Configuration
 
 - `server_container_url`: Required. Tracking URL for this property (the tracker uses this as the final endpoint).
-  - Example (d8a Cloud): `https://global.t.d8a.tech/80e1d6d0-560d-419f-ac2a-fe9281e93386/d/c`
-  - Example (Self-Hosted): `https://example.org/d/c`
+  - Example: `https://example.org/d/c`
 - For all available options, see [Configuration](configuration.md).
 
 ::::note
@@ -186,7 +185,7 @@ Example (disable all auto events):
 ```html
 <script>
   d8a('config', '<property_id>', {
-    server_container_url: 'https://global.t.d8a.tech/<property_id>/d/c',
+    server_container_url: 'https://example.org/d/c',
     site_search_enabled: false,
     outbound_clicks_enabled: false,
     file_downloads_enabled: false,

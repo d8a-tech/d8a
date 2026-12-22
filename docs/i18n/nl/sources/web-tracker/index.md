@@ -24,7 +24,7 @@ Plak deze code zo hoog mogelijk in de `<head>` van de pagina:
 
   d8a('js', new Date());
   d8a('config', '<property_id>', {
-    server_container_url: 'https://global.t.d8a.tech/<property_id>/d/c'
+    server_container_url: 'https://example.org/d/c'
   });
 </script>
 ```
@@ -51,7 +51,7 @@ if (!d8a) throw new Error('d8a is not installed');
 
 d8a('js', new Date());
 d8a('config', '<property_id>', {
-  server_container_url: 'https://global.t.d8a.tech/<property_id>/d/c'
+  server_container_url: 'https://example.org/d/c'
 });
 ```
 
@@ -66,8 +66,7 @@ Standaard is `send_page_view` ingeschakeld, dus de tracker verstuurt een `page_v
 ## Configuratie
 
 - `server_container_url`: Verplicht. Tracking-URL voor deze property (de tracker gebruikt dit als het uiteindelijke endpoint).
-  - Voorbeeld (d8a Cloud): `https://global.t.d8a.tech/80e1d6d0-560d-419f-ac2a-fe9281e93386/d/c`
-  - Voorbeeld (self-hosted): `https://example.org/d/c`
+  - Voorbeeld: `https://example.org/d/c`
 - Zie voor alle beschikbare opties [Configuratie](/nl/articles/sources/web-tracker/configuration).
 
 ::::note
@@ -186,7 +185,7 @@ Voorbeeld (alle auto-events uitschakelen):
 ```html
 <script>
   d8a('config', '<property_id>', {
-    server_container_url: 'https://global.t.d8a.tech/<property_id>/d/c',
+    server_container_url: 'https://example.org/d/c',
     site_search_enabled: false,
     outbound_clicks_enabled: false,
     file_downloads_enabled: false,
