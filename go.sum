@@ -113,8 +113,8 @@ github.com/cpuguy83/dockercfg v0.3.2/go.mod h1:sugsbF4//dDlL/i+S+rtpIWp+5h0BHJHf
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
 github.com/creack/pty v1.1.24 h1:bJrF4RRfyJnbTJqzRLHzcGaZK1NeM5kTC9jGgovnR1s=
 github.com/creack/pty v1.1.24/go.mod h1:08sCNb52WyoAwi2QDyzUCTgcvVFhUzewun7wtTfvcwE=
-github.com/d8a-tech/dd2/v2 v2.0.0 h1:X+k1183gB6Zn/qi7m2tgPGJg9GEPTBms2QJZJt7JCrM=
-github.com/d8a-tech/dd2/v2 v2.0.0/go.mod h1:9HO6heuhb9+fN2U417PRZ3Q3+81KCaMKezTn3NK66iQ=
+github.com/d8a-tech/dd2/v2 v2.0.202612221342 h1:2AoXWRWajlTbUBR0uJK/AIcfuC51EMKKZwAeg/upUKk=
+github.com/d8a-tech/dd2/v2 v2.0.202612221342/go.mod h1:9HO6heuhb9+fN2U417PRZ3Q3+81KCaMKezTn3NK66iQ=
 github.com/dgraph-io/ristretto/v2 v2.4.2 h1:x0cvjmUKxt764Yxdk2nr94we1AvPPAMh1rh5TQ+Jo80=
 github.com/dgraph-io/ristretto/v2 v2.4.2/go.mod h1:0KsrXtXvnv0EqnzyowllbVJB8yBonswa2lTCK2gGo9E=
 github.com/dgryski/go-farm v0.0.0-20240924180020-3414d57e47da h1:aIftn67I1fkbMa512G+w+Pxci9hJPB8oMnkcP3iZF38=
