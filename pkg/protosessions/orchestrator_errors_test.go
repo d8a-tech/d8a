@@ -93,10 +93,11 @@ func newDroppedHitsHandler(
 ) (handler func(map[string]string, *hits.HitProcessingTask) *worker.Error) {
 	backend := NewTestBatchedIOBackend(
 		WithAppendHitsHandler(appendResp),
-		WithRemoveAllHitRelatedMetadataHandler(func(r *RemoveAllHitRelatedMetadataRequest) *RemoveAllHitRelatedMetadataResponse {
-			*removed = append(*removed, r.Hit.ID)
-			return &RemoveAllHitRelatedMetadataResponse{}
-		}),
+		WithRemoveAllHitRelatedMetadataHandler(
+			func(r *RemoveAllHitRelatedMetadataRequest) *RemoveAllHitRelatedMetadataResponse {
+				*removed = append(*removed, r.Hit.ID)
+				return &RemoveAllHitRelatedMetadataResponse{}
+			}),
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	orchestrator := NewOrchestrator(

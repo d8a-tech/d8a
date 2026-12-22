@@ -228,6 +228,10 @@ func WithSkipCatchUpOnStartup(skip bool) OrchestratorOptionsFunc {
 	}
 }
 
+func (o *Orchestrator) recordProcessBatch(ctx context.Context, start time.Time) {
+	o.processBatchHist.Record(ctx, time.Since(start).Seconds())
+}
+
 func (o *Orchestrator) processBatch(
 	ctx context.Context,
 	hitsBatch []*hits.Hit,
@@ -241,10 +245,7 @@ func (o *Orchestrator) processBatch(
 	// All of the above will be described below, let's go!
 	o.addProtoSessionsHitsForLog(len(hitsBatch))
 	logrus.Debugf("appending to proto-sessions hits batch of size `%d`", len(hitsBatch))
-	processBatchStart := time.Now()
-	defer func() {
-		o.processBatchHist.Record(ctx, time.Since(processBatchStart).Seconds())
-	}()
+	defer o.recordProcessBatch(ctx, time.Now())
 
 	if len(hitsBatch) == 0 {
 		return nil

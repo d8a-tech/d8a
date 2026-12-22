@@ -146,7 +146,8 @@ func TestKeyPartsOver256BytesAreHashedAndShorterOnesUnchanged(t *testing.T) {
 	hit.ClientID = hits.ClientID(long)
 	key := f.backend.identifierKey("client", func(h *hits.Hit) string { return string(h.ClientID) }, hit)
 	assert.Len(t, key, len("ids.client.")+64)
-	assert.Equal(t, "ids.client.short", string(f.backend.identifierKey("client", func(*hits.Hit) string { return "short" }, hit)))
+	shortKey := f.backend.identifierKey("client", func(*hits.Hit) string { return "short" }, hit)
+	assert.Equal(t, "ids.client.short", string(shortKey))
 }
 
 func TestProtoSessionWithLongIDIsMarkedAndClosedWithoutRestart(t *testing.T) {

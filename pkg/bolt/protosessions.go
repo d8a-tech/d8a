@@ -644,7 +644,19 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 		return responses
 	}
 
-	for i := range requests {
+	b.decodeBucketResponses(responses, encodedResponses, sessionIDs, encodedAnnotations)
+
+	return responses
+}
+
+// decodeBucketResponses fills the responses not yet set from the encoded read results.
+func (b *boltBatchedIOBackend) decodeBucketResponses(
+	responses []*protosessions.GetAllProtosessionsForBucketResponse,
+	encodedResponses [][][][]byte,
+	sessionIDs [][]hits.ClientID,
+	encodedAnnotations []map[hits.ClientID][][]byte,
+) {
+	for i := range responses {
 		if responses[i] != nil {
 			continue
 		}
@@ -666,8 +678,6 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 			responses[i].Annotations = b.decodeAnnotations(encodedAnnotations[i])
 		}
 	}
-
-	return responses
 }
 
 func (b *boltBatchedIOBackend) removeProtoSessionHits(
