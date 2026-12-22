@@ -12,8 +12,8 @@ sidebar_position: 2
 | **Hit**          | A hit is a single request to the tracking server. Hits are raw and yield no analytical value, after they're processed into events by the tracking pipeline, they can be used for analytics. |
 | **Event**        | An event is a single action that occurs on the property. Its relation to hit is 1-1. It is used to track the user's activity on the property.                                               |
 | **User**         | A user is a person who visits the property. It is used to track the user's activity on the property.                                                                                        |
-| **Tracking URL** | The endpoint that receives tracking data, e.g., `https://global.t.d8a.tech/<property_id>/g/collect` for d8a Cloud and GA4/gtag protocol.                                                    |
-| **Web tracker**  | Client-side tracking library that provides a GA4 gtag-style API and sends GA4 gtag-compatible requests to a d8a collector.                                                                  |
+| **Tracking URL** | The endpoint that receives tracking data, e.g., `https://global.t.d8a.tech/<property_id>/g/collect` for Cloud and the GA4/gtag protocol.                                                    |
+| **Web tracker**  | Client-side tracking library that provides a GA4 gtag-style API and sends GA4 gtag-compatible requests to the tracking endpoint.                                                                  |
 
 ## Tracking pipeline
 
@@ -34,5 +34,5 @@ sidebar_position: 2
 
 | Term                       | Description                                                                                                                                                                                                                                                        |
 | :------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Client ID cookie**       | First-party cookie created by the d8a web tracker to persist the Client ID (used to derive the GA4-style `cid` parameter). Default name is `_d8a` and the value format is `C1.1.<random_31bit_int>.<timestamp_seconds>`.                                           |
-| **Session context cookie** | First-party cookie created by the d8a web tracker to persist per-property session state. Default name is `_d8a_<property_id>` and the value is a token list prefixed with `S1.1.`. It includes the session engagement flag (`g`, sent as `seg` to the d8a server). |
+| **Client ID cookie**       | First-party cookie created by the web tracker to persist the Client ID (used to derive the GA4-style `cid` parameter). Default name is `_d8a` and the value format is `C1.1.<random_31bit_int>.<timestamp_seconds>`.                                           |
+| **Session context cookie** | First-party cookie created by the web tracker to persist per-property session state. Default name is `_d8a_<property_id>` and the value is a token list prefixed with `S1.1.`. It includes the session engagement flag (`g`, sent as `seg` to the tracking server). |

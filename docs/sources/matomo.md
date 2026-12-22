@@ -3,25 +3,25 @@ title: Matomo
 sidebar_position: 2
 ---
 
-This guide shows two ways to use the Matomo tracker with d8a:
+This guide shows two ways to use the Matomo tracker with your property:
 
-- duplicate tracking to both Matomo and d8a (multiple trackers),
-- or fully replace Matomo destination with d8a using the Matomo protocol.
+- duplicate tracking to both Matomo and your property (multiple trackers),
+- or fully replace the Matomo destination with your property, using the Matomo protocol.
 
 Source concept: [Matomo - Multiple Matomo trackers](https://developer.matomo.org/guides/tracking-javascript-guide#multiple-piwik-trackers).
 
-## Option 1: Multiple trackers (keep Matomo and send to d8a)
+## Option 1: Multiple trackers (keep Matomo and send to your property too)
 
 Use this setup when:
 
 - your site already runs the Matomo JavaScript tracker,
 - you want to keep current Matomo reporting,
-- and you want the same events in d8a.
+- and you want the same events in your property.
 
 ## Setup
 
 1. Keep your existing Matomo tracker config (`setTrackerUrl`, `setSiteId`) unchanged.
-2. Add one `addTracker` call pointing to your d8a Matomo-compatible endpoint.
+2. Add one `addTracker` call pointing to your Matomo-compatible tracking endpoint.
 3. Keep normal tracking calls (`trackPageView`, `trackEvent`, etc.) as-is.
 
 ```html
@@ -37,8 +37,8 @@ Use this setup when:
     _paq.push(['setTrackerUrl', primaryUrl + 'matomo.php']);
     _paq.push(['setSiteId', '1']);
 
-    // Additional d8a destination
-    _paq.push(['addTracker', 'https://d8a.example.com/matomo.php', '1337']);
+    // Additional destination: your property
+    _paq.push(['addTracker', 'https://tracking.example.com/matomo.php', '1337']);
 
     var d = document,
       g = d.createElement('script'),
@@ -53,16 +53,16 @@ Use this setup when:
 ### Notes
 
 - `addTracker` duplicates tracking requests to both destinations.
-- d8a endpoint must be Matomo-compatible (`/matomo.php`).
-- The secondary tracker needs its own valid site ID for d8a.
+- The tracking endpoint must be Matomo-compatible (`/matomo.php`).
+- The secondary tracker needs its own valid site ID: your property ID.
 
-## Option 2: Fully replace Matomo destination with d8a
+## Option 2: Fully replace the Matomo destination
 
-Use this when you want to keep Matomo tracker API calls in your site, but send data only to d8a.
+Use this when you want to keep Matomo tracker API calls in your site, but send data only to your property.
 
 1. Keep tracking calls (`trackPageView`, `trackEvent`, etc.) unchanged.
-2. Point `setTrackerUrl` to your d8a Matomo endpoint.
-3. Set `setSiteId` to your d8a site/property ID.
+2. Point `setTrackerUrl` to your Matomo-compatible tracking endpoint.
+3. Set `setSiteId` to your property ID.
 4. Do not add `addTracker`.
 
 ```html
@@ -72,8 +72,8 @@ Use this when you want to keep Matomo tracker API calls in your site, but send d
   _paq.push(['enableLinkTracking']);
 
   (function () {
-    // Single destination: d8a
-    _paq.push(['setTrackerUrl', 'https://d8a.example.com/matomo.php']);
+    // Single destination: your property
+    _paq.push(['setTrackerUrl', 'https://tracking.example.com/matomo.php']);
     _paq.push(['setSiteId', '1337']);
 
     // Keep loading matomo.js from your current Matomo JS source
@@ -89,6 +89,6 @@ Use this when you want to keep Matomo tracker API calls in your site, but send d
 
 ### Notes
 
-- This setup sends events only to d8a.
+- This setup sends events only to your property.
 - In this mode, remove this line from the multiple-trackers setup:
-  `_paq.push(['addTracker', 'https://d8a.example.com/matomo.php', '1337']);`
+  `_paq.push(['addTracker', 'https://tracking.example.com/matomo.php', '1337']);`

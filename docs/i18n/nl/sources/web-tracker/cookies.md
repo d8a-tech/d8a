@@ -3,14 +3,14 @@ title: Cookies
 sidebar_position: 3
 ---
 
-Deze pagina documenteert de cookies die door de d8a web tracker worden aangemaakt, hun naamgeving en hun waardeformaten.
+Deze pagina documenteert de cookies die door de web tracker worden aangemaakt, hun naamgeving en hun waardeformaten.
 
 ## Door de tracker aangemaakte cookies
 
-Tenzij consent expliciet analytics-opslag weigert, maakt en onderhoudt de d8a web tracker:
+Tenzij consent expliciet analytics-opslag weigert, maakt en onderhoudt de web tracker:
 
-- `_d8a`: Client ID-cookie (gedeeld over alle d8a-properties binnen dezelfde cookie-prefix-scope).
-- `_d8a_<property_id>`: Session context-cookie (één per d8a-property).
+- `_d8a`: Client ID-cookie (gedeeld over alle properties binnen dezelfde cookie-prefix-scope).
+- `_d8a_<property_id>`: Session context-cookie (één per property).
 
 Als de `analytics_storage`-consent wordt geweigerd, schrijft de tracker geen analytics-cookies.
 
@@ -34,7 +34,7 @@ Cookienamen kunnen worden aangepast met `cookie_prefix` (via `d8a('config', ...)
 
 ### Waardeformaat
 
-De cookiewaarde gebruikt een d8a-specifiek voorvoegsel en twee numerieke delen:
+De cookiewaarde gebruikt een trackerspecifiek voorvoegsel en twee numerieke delen:
 
 `C1.1.<random_31bit_int>.<timestamp_seconds>`
 
@@ -76,10 +76,10 @@ De tracker maakt een nieuwe session aan wanneer `now - t` `session_timeout_ms` o
 
 Wanneer `cookie_domain` is ingesteld op `"auto"` (de standaard), selecteert de tracker het breedste geldige cookiedomein door kandidaten van breedst naar smalst te proberen totdat de browser er een accepteert. Dit gtag-compatibele gedrag maakt het mogelijk om cookies waar mogelijk over subdomeinen te delen.
 
-Wanneer de hostnaam van de pagina bijvoorbeeld `docs.d8a.tech` is, probeert de tracker de domeinkandidaten in deze volgorde:
+Wanneer de hostnaam van de pagina bijvoorbeeld `docs.example.com` is, probeert de tracker de domeinkandidaten in deze volgorde:
 
-1. `d8a.tech` (breedst — gedeeld over alle `*.d8a.tech`-subdomeinen)
-2. `docs.d8a.tech` (smaller — alleen voor dit subdomein)
+1. `example.com` (breedst — gedeeld over alle `*.example.com`-subdomeinen)
+2. `docs.example.com` (smaller — alleen voor dit subdomein)
 3. `none` (host-only — geen domeinattribuut, alleen voor de exacte hostnaam)
 
 De tracker gebruikt de eerste kandidaat die de browser accepteert, wat het delen van cookies over subdomeinen mogelijk maakt wanneer het browserbeleid dit toestaat. Dit is vooral handig voor sites met meerdere subdomeinen (bijvoorbeeld `www.example.com`, `docs.example.com`, `app.example.com`) waar je een consistente client ID over alle subdomeinen wilt.

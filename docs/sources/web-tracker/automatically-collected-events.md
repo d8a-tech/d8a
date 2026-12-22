@@ -3,11 +3,11 @@ title: Automatically collected events
 sidebar_position: 2
 ---
 
-The d8a web tracker automatically collects certain events when you install it on your site. This behavior mimics the [GA4 automatically collected events](https://support.google.com/analytics/answer/9234069?hl=en), though some events are not currently supported by the d8a web tracker (specifically mobile-app-only events) or are calculated on the backend due to d8a's full session scope support.
+The web tracker automatically collects certain events when you install it on your site. This behavior mimics the [GA4 automatically collected events](https://support.google.com/analytics/answer/9234069?hl=en), though some events are not currently supported by the web tracker (specifically mobile-app-only events) or are calculated on the backend because session scope is fully supported there.
 
 ## Supported events
 
-| Event                            | Automatically triggered...                                                        | Parameters                                                                                                       | d8a Web Tracker Support                                                                        |
+| Event                            | Automatically triggered...                                                        | Parameters                                                                                                       | Web tracker support                                                                            |
 | :------------------------------- | :-------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------- |
 | `click`<br/>(web)                | Each time a user clicks a link that leads away from the current domain.           | `link_classes`, `link_domain`, `link_id`, `link_url`, `outbound`                                                 | **Yes** (Default)                                                                              |
 | `file_download`<br/>(web)        | When a user clicks a link leading to a file (pdf, zip, etc.).                     | `file_extension`, `file_name`, `link_classes`, `link_id`, `link_text`, `link_url`                                | **Yes** (Default)                                                                              |
@@ -25,7 +25,7 @@ The d8a web tracker automatically collects certain events when you install it on
 
 ## App-only events
 
-The d8a **web tracker** runs only in browser environments and does not support mobile-app-specific events. Support for these events will be added via the Measurement Protocol in the future (see [Issue #241](https://github.com/d8a-tech/d8a/issues/241)).
+The web tracker runs only in browser environments and does not support mobile-app-specific events. Support for these events will be added via the Measurement Protocol in the future (see [Issue #241](https://github.com/d8a-tech/d8a/issues/241)).
 
 These include:
 

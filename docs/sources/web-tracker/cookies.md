@@ -3,14 +3,14 @@ title: Cookies
 sidebar_position: 3
 ---
 
-This page documents the cookies created by the d8a web tracker, their naming, and their value formats.
+This page documents the cookies created by the web tracker, their naming, and their value formats.
 
 ## Cookies created by the tracker
 
-Unless consent explicitly denies analytics storage, the d8a web tracker creates and maintains:
+Unless consent explicitly denies analytics storage, the web tracker creates and maintains:
 
-- `_d8a`: Client ID cookie (shared across all d8a properties in the same cookie prefix scope).
-- `_d8a_<property_id>`: Session context cookie (one per d8a property).
+- `_d8a`: Client ID cookie (shared across all properties in the same cookie prefix scope).
+- `_d8a_<property_id>`: Session context cookie (one per property).
 
 If `analytics_storage` consent is denied, the tracker does not write analytics cookies.
 
@@ -34,7 +34,7 @@ Cookie names can be customized using `cookie_prefix` (via `d8a('config', ...)`).
 
 ### Value format
 
-The cookie value uses a d8a-specific prefix and two numeric parts:
+The cookie value uses a tracker-specific prefix and two numeric parts:
 
 `C1.1.<random_31bit_int>.<timestamp_seconds>`
 
@@ -76,10 +76,10 @@ The tracker creates a new session when `now - t` exceeds `session_timeout_ms` (d
 
 When `cookie_domain` is set to `"auto"` (the default), the tracker selects the broadest valid cookie domain by trying candidates from broadest to narrowest until the browser accepts one. This gtag-compatible behavior allows cookies to be shared across subdomains when possible.
 
-For example, when the page hostname is `docs.d8a.tech`, the tracker tries domain candidates in this order:
+For example, when the page hostname is `docs.example.com`, the tracker tries domain candidates in this order:
 
-1. `d8a.tech` (broadest — shared across all `*.d8a.tech` subdomains)
-2. `docs.d8a.tech` (narrower — only for this subdomain)
+1. `example.com` (broadest — shared across all `*.example.com` subdomains)
+2. `docs.example.com` (narrower — only for this subdomain)
 3. `none` (host-only — no domain attribute, only for the exact hostname)
 
 The tracker uses the first candidate that the browser accepts, enabling cookie sharing across subdomains when browser policies allow it. This is particularly useful for sites with multiple subdomains (for example, `www.example.com`, `docs.example.com`, `app.example.com`) where you want a consistent client ID across all subdomains.

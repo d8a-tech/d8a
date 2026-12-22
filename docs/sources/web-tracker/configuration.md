@@ -3,7 +3,7 @@ title: Configuration
 sidebar_position: 2
 ---
 
-This page lists all supported configuration options for the d8a web tracker.
+This page lists all supported configuration options for the web tracker.
 
 Configuration can be provided via:
 
@@ -113,6 +113,6 @@ Cookie write behavior on the destination domain respects consent and `cookie_upd
 Engagement-related options:
 
 - `session_engagement_time_sec` (optional, default: `10`): Minimum engaged time (in seconds) required to flip `seg=1` for the session.
-- `session_timeout_ms` (optional, default: `1800000`): Session timeout window used for the Session context cookie. Note: This affects only the web tracker’s client-side session state (for example, the `session_id` it sends). D8a also calculates sessions on the backend.
+- `session_timeout_ms` (optional, default: `1800000`): Session timeout window used for the Session context cookie. Note: This affects only the web tracker’s client-side session state (for example, the `session_id` it sends). Sessions are also calculated on the backend.
 
 
