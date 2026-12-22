@@ -476,3 +476,276 @@ test("a flush in the same code as config sends the automatic page_view", async (
   // then
   assert.deepEqual(column(w, "tid"), [["page_view", PROPERTY_ID]]);
 });
+
+const TWO_CONFIGS = [
+  ["config", PROPERTY_ID, { ...endpoint, user_id: "A", page_title: "first" }],
+  ["config", PROPERTY_ID, { user_id: "B", page_title: "second", send_page_view: false }],
+];
+const AUTOMATIC = ["page_view", "view_search_results"];
+
+/** Runs the commands on a page with a search term, before or after the tracker loads. */
+async function runCommands(
+  when: "live" | "preloaded",
+  commands: unknown[][],
+  after?: unknown[],
+  page = SEARCH,
+) {
+  const { w, runTimers } = makePage(page);
+  if (when === "preloaded") (w as any).d8aLayer = commands.map((c) => c.slice());
+  installD8a({ windowRef: w });
+  const d8a = getD8a(w);
+  if (when === "live") for (const c of commands) d8a(...c);
+  await tick();
+  if (after) d8a(...after);
+  await runTimers();
+  return w;
+}
+
+for (const when of ["live", "preloaded"] as const) {
+  test(`${when}: automatic events keep the values of the config call they come from`, async () => {
+    // when
+    const w = await runCommands(when, TWO_CONFIGS, ["event", "later"]);
+
+    // then
+    assert.deepEqual(
+      column(w, "uid", "dt").sort(),
+      [["later", "B", "second"], ...AUTOMATIC.map((en) => [en, "A", "first"])].sort(),
+    );
+  });
+
+  test(`${when}: a set between two config calls reaches the automatic events`, async () => {
+    // when
+    const w = await runCommands(when, [
+      TWO_CONFIGS[0],
+      ["set", { content_group: "from-set" }],
+      TWO_CONFIGS[1],
+    ]);
+
+    // then
+    assert.deepEqual(
+      column(w, "uid", "ep.content_group").sort(),
+      AUTOMATIC.map((en) => [en, "A", "from-set"]),
+    );
+  });
+
+  test(`${when}: a set right after config doesn't win over the config value`, async () => {
+    // when
+    const w = await runCommands(when, [
+      ["config", PROPERTY_ID, { ...endpoint, user_id: "from-config" }],
+      ["set", { user_id: "from-set", page_title: "from-set" }],
+    ]);
+
+    // then
+    assert.deepEqual(
+      column(w, "uid", "dt").sort(),
+      AUTOMATIC.map((en) => [en, "from-config", "from-set"]),
+    );
+  });
+
+  for (const { name, first, second, want } of [
+    {
+      name: "search parameter",
+      first: { site_search_query_params: ["q"] },
+      second: { site_search_query_params: ["alt"] },
+      want: [["A", "shoes"]],
+    },
+    {
+      name: "search turned on",
+      first: { site_search_enabled: false },
+      second: { site_search_enabled: true },
+      want: [],
+    },
+    {
+      name: "search turned off",
+      first: { site_search_enabled: true },
+      second: { site_search_enabled: false },
+      want: [["A", "shoes"]],
+    },
+  ]) {
+    test(`${when}: a second config doesn't change the search event: ${name}`, async () => {
+      // when
+      const w = await runCommands(
+        when,
+        [
+          ["config", PROPERTY_ID, { ...quiet, user_id: "A", ...first }],
+          ["config", PROPERTY_ID, { user_id: "B", send_page_view: false, ...second }],
+        ],
+        undefined,
+        { location: { href: `${PRODUCT}?q=shoes&alt=boots`, search: "?q=shoes&alt=boots" } as any },
+      );
+
+      // then
+      assert.deepEqual(
+        column(w, "uid", "ep.search_term"),
+        want.map((values) => ["view_search_results", ...values]),
+      );
+    });
+  }
+
+  test(`${when}: each property's automatic events have its own first config`, async () => {
+    // when
+    const w = await runCommands(when, [
+      ["config", PROPERTY_ID, { ...endpoint, user_id: "A" }],
+      ["config", SECOND_PROPERTY, { ...endpoint, user_id: "B" }],
+      ["config", PROPERTY_ID, { user_id: "C", send_page_view: false }],
+    ]);
+
+    // then: live, the search event is sent once, for the properties configured by then
+    const search = when === "live" ? [[PROPERTY_ID, "A"]] : [[PROPERTY_ID, "A"], [SECOND_PROPERTY, "B"]]; // prettier-ignore
+    assert.deepEqual(
+      column(w, "tid", "uid").sort(),
+      [
+        ["page_view", PROPERTY_ID, "A"],
+        ["page_view", SECOND_PROPERTY, "B"],
+        ...search.map((s) => ["view_search_results", ...s]),
+      ].sort(),
+    );
+  });
+}
+
+for (const { name, event = {}, config = {}, set = {}, want } of [
+  { name: "event", event: "event", config: "config", set: "set", want: "event" },
+  { name: "config", config: "config", set: "set", want: "config" },
+  { name: "set", set: "set", want: "set" },
+  { name: "browser default", want: "Product 1" },
+].map((c) => ({
+  name: c.name,
+  want: c.want,
+  ...Object.fromEntries(
+    (["event", "config", "set"] as const).filter((k) => c[k]).map((k) => [k, { page_title: c[k] }]),
+  ),
+})) as Array<Record<string, any>>) {
+  test(`precedence: the ${name} value wins, with set right after config`, async () => {
+    // given
+    const { d8a, w, runTimers } = install();
+
+    // when
+    d8a("config", PROPERTY_ID, { ...endpoint, ...config });
+    d8a("set", set);
+    d8a("event", "e1", event);
+    await runTimers();
+
+    // then: the automatic page_view has no event value
+    const automatic = name === "event" ? "config" : want;
+    assert.deepEqual(column(w, "dt"), [
+      ["page_view", automatic],
+      ["e1", want],
+    ]);
+  });
+}
+
+test("one items object changed and sent again: each event has its own quantity", async () => {
+  // given
+  const { d8a, w, runTimers } = install();
+  d8a("config", PROPERTY_ID, quiet);
+  const items = [{ item_id: "abc", quantity: 1 }];
+
+  // when
+  d8a("event", "add_to_cart", { items });
+  items[0].quantity = 2;
+  d8a("event", "purchase", { items });
+  items[0].quantity = 3;
+  items.push({ item_id: "late", quantity: 1 });
+  await runTimers();
+
+  // then
+  assert.deepEqual(column(w, "pr1", "pr2"), [
+    ["add_to_cart", "idabc~qt1", null],
+    ["purchase", "idabc~qt2", null],
+  ]);
+});
+
+test("a send_to array changed after the event doesn't move it to another property", async () => {
+  // given
+  const { d8a, w, runTimers } = install();
+  d8a("config", PROPERTY_ID, quiet);
+  d8a("config", SECOND_PROPERTY, quiet);
+  const destinations = [PROPERTY_ID];
+
+  // when
+  d8a("event", "purchase", { send_to: destinations });
+  destinations[0] = SECOND_PROPERTY;
+  await runTimers();
+
+  // then
+  assert.deepEqual(column(w, "tid"), [["purchase", PROPERTY_ID]]);
+});
+
+for (const command of ["set", "config"] as const) {
+  test(`${command}: a nested value changed after the call doesn't reach events`, async () => {
+    // given
+    const { d8a, w, runTimers } = install();
+    d8a("config", PROPERTY_ID, quiet);
+    const items = [{ item_id: "abc", quantity: 1 }];
+    const list = ["x"];
+
+    // when
+    if (command === "set") {
+      d8a("set", { items });
+      d8a("set", "list", list);
+    } else {
+      d8a("config", PROPERTY_ID, { send_page_view: false, site_search_query_params: list });
+    }
+    items[0].quantity = 9;
+    list.push("y");
+    d8a("event", "e1");
+    await runTimers();
+
+    // then
+    if (command === "set") {
+      assert.deepEqual(column(w, "pr1", "ep.list"), [["e1", "idabc~qt1", "x"]]);
+    } else {
+      const { consumer } = installD8a({ windowRef: w });
+      const cfg = consumer.getState().propertyConfigs[PROPERTY_ID];
+      assert.deepEqual(cfg.site_search_query_params, ["x"]);
+    }
+  });
+}
+
+test("params that can't be copied are kept as they are and don't break the event", async () => {
+  // given
+  const { d8a, w, runTimers } = install();
+  d8a("config", PROPERTY_ID, quiet);
+  const circular: Record<string, unknown> = { name: "loop" };
+  circular.self = circular;
+  const when = new Date(0);
+
+  // when
+  d8a("event", "e1", { circular, callback: () => 1, when, plan: "pro" });
+  await runTimers();
+
+  // then
+  assert.deepEqual(column(w, "ep.plan", "ep.when"), [["e1", "pro", String(when)]]);
+});
+
+test("max_batch_size 1: automatic events are sent once, in order, with the set values", async () => {
+  // given
+  const { d8a, w, runTimers } = install(SEARCH);
+
+  // when
+  d8a("config", PROPERTY_ID, { ...endpoint, max_batch_size: 1 });
+  d8a("set", { user_id: "u1" });
+  d8a("event", "purchase");
+  await runTimers();
+
+  // then
+  assert.deepEqual(column(w, "uid"), [
+    ["view_search_results", "u1"],
+    ["page_view", "u1"],
+    ["purchase", "u1"],
+  ]);
+});
+
+test("a set in a later microtask doesn't reach the automatic page_view", async () => {
+  // given
+  const { d8a, w, runTimers } = install();
+
+  // when
+  d8a("config", PROPERTY_ID, endpoint);
+  await Promise.resolve();
+  d8a("set", { user_id: "later" });
+  await runTimers();
+
+  // then
+  assert.deepEqual(column(w, "uid"), [["page_view", null]]);
+});
