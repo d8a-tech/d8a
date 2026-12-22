@@ -484,8 +484,13 @@ const TWO_CONFIGS = [
 const AUTOMATIC = ["page_view", "view_search_results"];
 
 /** Runs the commands on a page with a search term, before or after the tracker loads. */
-async function runCommands(when: "live" | "preloaded", commands: unknown[][], after?: unknown[]) {
-  const { w, runTimers } = makePage(SEARCH);
+async function runCommands(
+  when: "live" | "preloaded",
+  commands: unknown[][],
+  after?: unknown[],
+  page = SEARCH,
+) {
+  const { w, runTimers } = makePage(page);
   if (when === "preloaded") (w as any).d8aLayer = commands.map((c) => c.slice());
   installD8a({ windowRef: w });
   const d8a = getD8a(w);
@@ -536,6 +541,46 @@ for (const when of ["live", "preloaded"] as const) {
       AUTOMATIC.map((en) => [en, "from-config", "from-set"]),
     );
   });
+
+  for (const { name, first, second, want } of [
+    {
+      name: "search parameter",
+      first: { site_search_query_params: ["q"] },
+      second: { site_search_query_params: ["alt"] },
+      want: [["A", "shoes"]],
+    },
+    {
+      name: "search turned on",
+      first: { site_search_enabled: false },
+      second: { site_search_enabled: true },
+      want: [],
+    },
+    {
+      name: "search turned off",
+      first: { site_search_enabled: true },
+      second: { site_search_enabled: false },
+      want: [["A", "shoes"]],
+    },
+  ]) {
+    test(`${when}: a second config doesn't change the search event: ${name}`, async () => {
+      // when
+      const w = await runCommands(
+        when,
+        [
+          ["config", PROPERTY_ID, { ...quiet, user_id: "A", ...first }],
+          ["config", PROPERTY_ID, { user_id: "B", send_page_view: false, ...second }],
+        ],
+        undefined,
+        { location: { href: `${PRODUCT}?q=shoes&alt=boots`, search: "?q=shoes&alt=boots" } as any },
+      );
+
+      // then
+      assert.deepEqual(
+        column(w, "uid", "ep.search_term"),
+        want.map((values) => ["view_search_results", ...values]),
+      );
+    });
+  }
 
   test(`${when}: each property's automatic events have its own first config`, async () => {
     // when

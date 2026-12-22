@@ -83,23 +83,32 @@ for (const install of ["tag", "npm"]) {
     });
 
     const twoConfigs: Command[] = [
-      ["config", PROPERTY, { user_id: "A", page_title: "first" }],
-      ["config", PROPERTY, { user_id: "B", page_title: "second", send_page_view: false }],
+      ["config", PROPERTY, { user_id: "A", page_title: "first", site_search_query_params: ["q"] }],
+      [
+        "config",
+        PROPERTY,
+        {
+          user_id: "B",
+          page_title: "second",
+          send_page_view: false,
+          site_search_query_params: ["alt"],
+        },
+      ],
     ];
     const automatic = [
-      ["page_view", "A", "first"],
-      ["view_search_results", "A", "first"],
+      ["page_view", "A", "first", null],
+      ["view_search_results", "A", "first", "shoes"],
     ];
 
     test("a second config doesn't change the automatic events", async ({ page }) => {
-      const p = await open(page, { query: "?q=shoes" });
+      const p = await open(page, { query: "?q=shoes&alt=boots" });
       await p.run(...twoConfigs);
-      expect((await p.hits(2, "uid", "dt")).sort()).toEqual(automatic);
+      expect((await p.hits(2, "uid", "dt", "ep.search_term")).sort()).toEqual(automatic);
     });
 
     test("nor when both were queued before the tracker loaded", async ({ page }) => {
-      const p = await open(page, { query: "?q=shoes", queued: twoConfigs });
-      expect((await p.hits(2, "uid", "dt")).sort()).toEqual(automatic);
+      const p = await open(page, { query: "?q=shoes&alt=boots", queued: twoConfigs });
+      expect((await p.hits(2, "uid", "dt", "ep.search_term")).sort()).toEqual(automatic);
     });
 
     test("one items object changed between events keeps each quantity", async ({ page }) => {

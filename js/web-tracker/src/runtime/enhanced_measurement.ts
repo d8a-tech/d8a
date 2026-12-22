@@ -1,4 +1,4 @@
-import { getPropertyConfig, getPropertyIds, getSetParams } from "./config_resolver.ts";
+import { getPropertyIds, getSetParams } from "./config_resolver.ts";
 import type { RuntimeState, WindowLike } from "../types.ts";
 import { isRecord } from "../utils/is_record.ts";
 
@@ -142,13 +142,15 @@ export function createEnhancedMeasurement({
     propertyId,
     key,
     defaultValue,
+    configs = getState().propertyConfigs,
   }: {
     propertyId: string;
     key: BoolKey;
     defaultValue: boolean;
+    configs?: RuntimeState["propertyConfigs"];
   }) {
     const setParams = getSetParams(getState);
-    const cfg = getPropertyConfig(getState, propertyId);
+    const cfg = configs[propertyId] || {};
     const c = readBoolKey(cfg, key);
     if (c != null) return c;
     const s = readBoolKey(setParams, key);
@@ -160,13 +162,15 @@ export function createEnhancedMeasurement({
     propertyId,
     key,
     defaultList,
+    configs = getState().propertyConfigs,
   }: {
     propertyId: string;
     key: ListKey;
     defaultList: string[];
+    configs?: RuntimeState["propertyConfigs"];
   }) {
     const setParams = getSetParams(getState);
-    const cfg = getPropertyConfig(getState, propertyId);
+    const cfg = configs[propertyId] || {};
     const cfgV = readListKey(cfg, key);
     const setV = readListKey(setParams, key);
     if (cfgV != null) return parseList(cfgV, defaultList);
@@ -202,6 +206,9 @@ export function createEnhancedMeasurement({
     if (!search || search === "?") return;
     const sp = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
 
+    // Commands queued before the tracker loaded have all run by now: use each property's first
+    // config throughout, as when they run one by one.
+    const configs = getState().firstConfigs;
     const defaultKeys = ["q", "s", "search", "query", "keyword"];
 
     // Determine which properties have a search term, and group by term value.
@@ -211,12 +218,14 @@ export function createEnhancedMeasurement({
         propertyId: pid,
         key: "site_search_enabled",
         defaultValue: true,
+        configs,
       });
       if (!enabled) continue;
       const keys = getListForProperty({
         propertyId: pid,
         key: "site_search_query_params",
         defaultList: defaultKeys,
+        configs,
       });
       let found = "";
       for (const k of keys) {
@@ -234,9 +243,7 @@ export function createEnhancedMeasurement({
 
     for (const [term, pids] of termToProps.entries()) {
       const params = { search_term: term, send_to: pids };
-      // Commands queued before the tracker loaded have all run by now: use each property's first
-      // config, as when they run one by one.
-      dispatcher.enqueueAfterTask("view_search_results", params, getState().firstConfigs);
+      dispatcher.enqueueAfterTask("view_search_results", params, configs);
     }
   }
 
