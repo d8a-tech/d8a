@@ -12,8 +12,8 @@ sidebar_position: 2
 | **Hit**          | Een hit is een enkel verzoek aan de trackingserver. Hits zijn ruw en leveren op zichzelf geen analytische waarde op; nadat ze door de tracking-pipeline tot events zijn verwerkt, kunnen ze voor analytics worden gebruikt. |
 | **Event**        | Een event is een enkele actie die zich op de property voordoet. De relatie met een hit is 1-op-1. Het wordt gebruikt om de activiteit van de gebruiker op de property te volgen.             |
 | **User**         | Een user is een persoon die de property bezoekt. Het wordt gebruikt om de activiteit van de gebruiker op de property te volgen.                                                              |
-| **Tracking-URL** | Het endpoint dat trackingdata ontvangt, bijv. `https://global.t.d8a.tech/<property_id>/g/collect` voor d8a Cloud en het GA4/gtag-protocol.                                                   |
-| **Web tracker**  | Client-side tracking-library die een GA4 gtag-achtige API biedt en GA4 gtag-compatibele verzoeken naar een d8a-collector stuurt.                                                             |
+| **Tracking-URL** | Het endpoint dat trackingdata ontvangt, bijv. `https://global.t.d8a.tech/<property_id>/g/collect` voor Cloud en het GA4/gtag-protocol.                                                   |
+| **Web tracker**  | Client-side tracking-library die een GA4 gtag-achtige API biedt en GA4 gtag-compatibele verzoeken naar het trackingendpoint stuurt.                                                             |
 
 ## Tracking-pipeline
 
@@ -34,5 +34,5 @@ sidebar_position: 2
 
 | Term                       | Beschrijving                                                                                                                                                                                                                                                        |
 | :------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Client ID-cookie**       | First-party cookie die door de d8a web tracker wordt aangemaakt om de Client ID te bewaren (gebruikt om de GA4-achtige `cid`-parameter af te leiden). De standaardnaam is `_d8a` en het waardeformaat is `C1.1.<random_31bit_int>.<timestamp_seconds>`.            |
-| **Session context-cookie** | First-party cookie die door de d8a web tracker wordt aangemaakt om de session-status per property te bewaren. De standaardnaam is `_d8a_<property_id>` en de waarde is een tokenlijst met het voorvoegsel `S1.1.`. Het bevat de session engagement-vlag (`g`, verzonden als `seg` naar de d8a-server). |
+| **Client ID-cookie**       | First-party cookie die door de web tracker wordt aangemaakt om de Client ID te bewaren (gebruikt om de GA4-achtige `cid`-parameter af te leiden). De standaardnaam is `_d8a` en het waardeformaat is `C1.1.<random_31bit_int>.<timestamp_seconds>`.            |
+| **Session context-cookie** | First-party cookie die door de web tracker wordt aangemaakt om de session-status per property te bewaren. De standaardnaam is `_d8a_<property_id>` en de waarde is een tokenlijst met het voorvoegsel `S1.1.`. Het bevat de session engagement-vlag (`g`, verzonden als `seg` naar de trackingserver). |

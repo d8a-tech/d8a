@@ -6,7 +6,7 @@ sidebar_position: 1
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-The d8a web tracker provides a GA4 gtag-style API that sends GA4 gtag-compatible requests directly to a d8a collector. Use it when you want GA4-style tracking without relying on Google-hosted tags.
+The web tracker provides a GA4 gtag-style API that sends GA4 gtag-compatible requests directly to your tracking endpoint. Use it when you want GA4-style tracking without relying on Google-hosted tags.
 
 ## Quick start
 
@@ -70,7 +70,7 @@ By default, `send_page_view` is enabled, so the tracker will send a `page_view`.
 - For all available options, see [Configuration](configuration.md).
 
 ::::note
-The web tracker also works when the GA4 tracking protocol is enabled. This is useful if you originally redirected GA4 traffic to d8a and now want to continue sending data to the same property using the web tracker. In that case, you need to change the endpoint from `/d/c` to `/g/collect`.
+The web tracker also works when the GA4 tracking protocol is enabled. This is useful if you originally redirected GA4 traffic to your property and now want to continue sending data to the same property using the web tracker. In that case, you need to change the endpoint from `/d/c` to `/g/collect`.
 ::::
 
 ## Events

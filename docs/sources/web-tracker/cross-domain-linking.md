@@ -3,7 +3,7 @@ title: Cross-domain linking
 sidebar_position: 4
 ---
 
-Use cross-domain linking when a user journey spans **multiple domains that do not share a cookie base domain** (for example, `store.example` → `example-checkout.com`). The d8a web tracker can preserve client and session continuity by decorating outbound URLs with a short-lived `_dl` parameter.
+Use cross-domain linking when a user journey spans **multiple domains that do not share a cookie base domain** (for example, `store.example` → `example-checkout.com`). The web tracker can preserve client and session continuity by decorating outbound URLs with a short-lived `_dl` parameter.
 
 ## Installation
 
@@ -52,7 +52,7 @@ At a high level:
     - `mousedown` and `keyup` for links, and
     - `submit` for forms.
       Additionally, programmatic form submissions are handled by patching `HTMLFormElement.prototype.submit`.
-- **Payload**: `_dl` carries a compact, URL-safe encoding of the **serialized d8a cookies** (client + session cookies). The payload is:
+- **Payload**: `_dl` carries a compact, URL-safe encoding of the **serialized tracker cookies** (client + session cookies). The payload is:
   - **short-lived** (about 2 minutes), and
   - protected by a **non-secret fingerprint/hash** (UA + timezone + language + time window + payload) to reduce accidental corruption.
 - **Inbound**: On the destination domain, the tracker reads `_dl` from the URL, validates it, and then **strips `_dl` from the URL** (using `history.replaceState`) to keep the URL clean. Stripping happens regardless of whether validation succeeds.

@@ -6,7 +6,7 @@ sidebar_position: 6
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Deze gids beschrijft hoe je een bestaande GA4-opstelling die `gtag()` en `dataLayer` gebruikt, migreert naar de d8a web tracker, terwijl je **je bestaande `gtag()`-aanroepen behoudt**.
+Deze gids beschrijft hoe je een bestaande GA4-opstelling die `gtag()` en `dataLayer` gebruikt, migreert naar de web tracker, terwijl je **je bestaande `gtag()`-aanroepen behoudt**.
 
 ## Voordat je begint
 
@@ -16,7 +16,7 @@ Deze aanpak werkt het beste wanneer:
 - Je Google's script-tag-installatie voor GA4 kunt verwijderen (zodat er geen tweede `gtag()`-implementatie op de pagina staat).
 
 :::warning
-Dit is **geen** drop-in-vervanging voor GTM-achtige pushes zoals `dataLayer.push({ event: '...' })`. De d8a web tracker consumeert **array-achtige** items (snippet-stijl `arguments`), geen gewone objecten (bijvoorbeeld `dataLayer.push(['event', 'purchase', { value: 123 }])`).
+Dit is **geen** drop-in-vervanging voor GTM-achtige pushes zoals `dataLayer.push({ event: '...' })`. De web tracker consumeert **array-achtige** items (snippet-stijl `arguments`), geen gewone objecten (bijvoorbeeld `dataLayer.push(['event', 'purchase', { value: 123 }])`).
 :::
 
 ## Stap 1: Verwijder Google's gtag-installatie
@@ -29,9 +29,9 @@ Verwijder het GA4-laadsnippet van je pagina. Het ziet er doorgaans zo uit:
 
 Na deze stap zou je site geen events meer naar Google Analytics moeten sturen.
 
-## Stap 2: Installeer d8a als `gtag()` met `dataLayer`
+## Stap 2: Installeer de web tracker als `gtag()` met `dataLayer`
 
-Installeer d8a met:
+Installeer de tracker met:
 
 - `dataLayerName: 'dataLayer'` (om aan te sluiten op de GA4-conventie)
 - `globalName: 'gtag'` (zodat je bestaande event-aanroepen blijven werken)
@@ -79,7 +79,7 @@ gtag('config', '<property_id>', {
 
 ## Stap 3: Behoud je bestaande `gtag('event', ...)`-aanroepen
 
-Eenmaal geïnstalleerd zouden je bestaande aanroepen moeten blijven werken (nu naar d8a verzendend), bijvoorbeeld:
+Eenmaal geïnstalleerd zouden je bestaande aanroepen moeten blijven werken (nu naar je property verzendend), bijvoorbeeld:
 
 <!-- prettier-ignore -->
 ```javascript
@@ -92,5 +92,5 @@ gtag('event', 'purchase', {
 ## Opmerkingen
 
 - **`server_container_url` is verplicht**: zonder dit kan de tracker de uiteindelijke endpoint-URL voor het verzenden niet samenstellen.
-- **Property-ID's**: het eerste argument van `gtag('config', ...)` moet je **d8a**-`<property_id>` zijn (niet een GA4 `G-XXXX`-measurement-ID).
+- **Property-ID's**: het eerste argument van `gtag('config', ...)` moet je `<property_id>` zijn (niet een GA4 `G-XXXX`-measurement-ID).
 - **Consent**: `gtag('consent', ...)` wordt ondersteund.

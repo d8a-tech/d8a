@@ -6,7 +6,7 @@ sidebar_position: 6
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-This guide describes how to migrate an existing GA4 setup that uses `gtag()` and `dataLayer` to the d8a web tracker, while **keeping your existing `gtag()` calls**.
+This guide describes how to migrate an existing GA4 setup that uses `gtag()` and `dataLayer` to the web tracker, while **keeping your existing `gtag()` calls**.
 
 ## Before you start
 
@@ -16,7 +16,7 @@ This approach works best when:
 - You can remove Google’s script-tag installation for GA4 (so there is no second `gtag()` implementation on the page).
 
 :::warning
-This is **not** a drop-in replacement for GTM-style pushes like `dataLayer.push({ event: '...' })`. The d8a web tracker consumes **array-like** items (snippet-style `arguments`), not plain objects (for example, `dataLayer.push(['event', 'purchase', { value: 123 }])`).
+This is **not** a drop-in replacement for GTM-style pushes like `dataLayer.push({ event: '...' })`. The web tracker consumes **array-like** items (snippet-style `arguments`), not plain objects (for example, `dataLayer.push(['event', 'purchase', { value: 123 }])`).
 :::
 
 ## Step 1: Remove Google’s gtag installation
@@ -29,9 +29,9 @@ Remove the GA4 loading snippet from your page. It typically looks like this:
 
 After this step, your site should no longer send events to Google Analytics.
 
-## Step 2: Install d8a as `gtag()` using `dataLayer`
+## Step 2: Install the web tracker as `gtag()` using `dataLayer`
 
-Install d8a using:
+Install the tracker using:
 
 - `dataLayerName: 'dataLayer'` (to match the GA4 convention)
 - `globalName: 'gtag'` (so your existing event calls keep working)
@@ -79,7 +79,7 @@ gtag('config', '<property_id>', {
 
 ## Step 3: Keep your existing `gtag('event', ...)` calls
 
-Once installed, your existing calls should continue to work (now sending to d8a), for example:
+Once installed, your existing calls should continue to work (now sending to your property), for example:
 
 <!-- prettier-ignore -->
 ```javascript
@@ -92,5 +92,5 @@ gtag('event', 'purchase', {
 ## Notes
 
 - **`server_container_url` is required**: without it, the tracker cannot build the final endpoint URL for sending.
-- **Property IDs**: the first argument to `gtag('config', ...)` must be your **d8a** `<property_id>` (not a GA4 `G-XXXX` measurement ID).
+- **Property IDs**: the first argument to `gtag('config', ...)` must be your `<property_id>` (not a GA4 `G-XXXX` measurement ID).
 - **Consent**: `gtag('consent', ...)` is supported.

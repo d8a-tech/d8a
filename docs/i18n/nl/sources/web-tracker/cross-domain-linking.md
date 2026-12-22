@@ -3,7 +3,7 @@ title: Cross-domain linking
 sidebar_position: 4
 ---
 
-Gebruik cross-domain linking wanneer een user journey zich uitstrekt over **meerdere domeinen die geen cookie-basisdomein delen** (bijvoorbeeld `store.example` → `example-checkout.com`). De d8a web tracker kan client- en session-continuïteit behouden door uitgaande URL's te decoreren met een kortlevende `_dl`-parameter.
+Gebruik cross-domain linking wanneer een user journey zich uitstrekt over **meerdere domeinen die geen cookie-basisdomein delen** (bijvoorbeeld `store.example` → `example-checkout.com`). De web tracker kan client- en session-continuïteit behouden door uitgaande URL's te decoreren met een kortlevende `_dl`-parameter.
 
 ## Installatie
 
@@ -52,7 +52,7 @@ Op hoofdlijnen:
     - `mousedown` en `keyup` voor links, en
     - `submit` voor formulieren.
       Daarnaast worden programmatische formulierinzendingen afgehandeld door `HTMLFormElement.prototype.submit` te patchen.
-- **Payload**: `_dl` draagt een compacte, URL-veilige codering van de **geserialiseerde d8a-cookies** (client- + session-cookies). De payload is:
+- **Payload**: `_dl` draagt een compacte, URL-veilige codering van de **geserialiseerde trackercookies** (client- + session-cookies). De payload is:
   - **kortlevend** (ongeveer 2 minuten), en
   - beschermd door een **niet-geheime fingerprint/hash** (UA + tijdzone + taal + tijdvenster + payload) om accidentele corruptie te beperken.
 - **Inkomend**: Op het bestemmingsdomein leest de tracker `_dl` uit de URL, valideert deze en **verwijdert vervolgens `_dl` uit de URL** (met `history.replaceState`) om de URL schoon te houden. Het verwijderen gebeurt ongeacht of de validatie slaagt.

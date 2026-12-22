@@ -3,16 +3,16 @@ title: De data layer-naam aanpassen
 sidebar_position: 4
 ---
 
-Standaard gebruikt de d8a web tracker een queue genaamd `d8aLayer` (niet `dataLayer`). Dit voorkomt conflicten met Google Tag Manager (GTM) en `gtag.js`, die doorgaans `dataLayer` gebruiken.
+Standaard gebruikt de web tracker een queue genaamd `d8aLayer` (niet `dataLayer`). Dit voorkomt conflicten met Google Tag Manager (GTM) en `gtag.js`, die doorgaans `dataLayer` gebruiken.
 
 Je kunt de queue-naam aanpassen naar elke string, zolang:
 
 - Je snippet naar die queue pusht.
-- de d8a web tracker is geconfigureerd om dezelfde queue te consumeren.
+- de web tracker is geconfigureerd om dezelfde queue te consumeren.
 
 ## Optie 1: Script tag met `?l=` (gtag-stijl)
 
-Gebruik dit wanneer je de d8a web tracker via een script tag laadt en de configuratie lokaal bij de script-URL wilt houden.
+Gebruik dit wanneer je de web tracker via een script tag laadt en de configuratie lokaal bij de script-URL wilt houden.
 
 <!-- prettier-ignore -->
 ```html
@@ -31,7 +31,7 @@ Gebruik dit wanneer je de d8a web tracker via een script tag laadt en de configu
 
 ## Optie 2: Stel `window.d8aDataLayerName` in
 
-Gebruik dit wanneer je de d8a web tracker via een script tag laadt, maar de queue-naam liever in code instelt.
+Gebruik dit wanneer je de web tracker via een script tag laadt, maar de queue-naam liever in code instelt.
 
 <!-- prettier-ignore -->
 ```html

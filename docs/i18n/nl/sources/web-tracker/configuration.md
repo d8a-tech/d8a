@@ -3,7 +3,7 @@ title: Configuratie
 sidebar_position: 2
 ---
 
-Deze pagina somt alle ondersteunde configuratieopties voor de d8a web tracker op.
+Deze pagina somt alle ondersteunde configuratieopties voor de web tracker op.
 
 Configuratie kan worden opgegeven via:
 
@@ -113,4 +113,4 @@ Het cookieschrijfgedrag op het bestemmingsdomein respecteert consent en `cookie_
 Engagement-gerelateerde opties:
 
 - `session_engagement_time_sec` (optioneel, standaard: `10`): Minimale geëngageerde tijd (in seconden) die nodig is om `seg=1` voor de session in te schakelen.
-- `session_timeout_ms` (optioneel, standaard: `1800000`): Session-timeoutvenster dat voor de Session context-cookie wordt gebruikt. Let op: dit beïnvloedt alleen de client-side session-status van de web tracker (bijvoorbeeld de `session_id` die hij verzendt). D8a berekent sessions ook op de backend.
+- `session_timeout_ms` (optioneel, standaard: `1800000`): Session-timeoutvenster dat voor de Session context-cookie wordt gebruikt. Let op: dit beïnvloedt alleen de client-side session-status van de web tracker (bijvoorbeeld de `session_id` die hij verzendt). Sessions worden ook op de backend berekend.

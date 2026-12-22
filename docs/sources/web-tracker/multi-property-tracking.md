@@ -6,11 +6,11 @@ sidebar_position: 5
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-This guide describes how to track **multiple d8a properties** from the same site with the d8a web tracker, using gtag-style semantics (multiple `config` calls and optional per-event routing).
+This guide describes how to track **multiple properties** from the same site with the web tracker, using gtag-style semantics (multiple `config` calls and optional per-event routing).
 
 Throughout this guide:
 
-- `<property_id_1>`, `<property_id_2>`, etc. are d8a property IDs (UUID format).
+- `<property_id_1>`, `<property_id_2>`, etc. are property IDs (UUID format).
 
 ## Use case 1: One tracking code, multiple properties (fan-out)
 

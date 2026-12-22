@@ -32,7 +32,7 @@ This method keeps your existing GA4 setup intact while duplicating events to a c
 2. **Create a Custom HTML Tag**
    - Click **New** to create a new tag
    - Choose **Custom HTML** as the tag type
-   - Name it: `D8A GA4 Duplicator`
+   - Name it: `GA4 Duplicator`
 
 3. **Add Your Interception Code**
    - Paste your custom code generated below into the HTML field
@@ -70,13 +70,13 @@ server_container_url: trackingURL,
 </div>
 
 4. **Save the tag**
-   - Save your **D8A GA4 Duplicator** tag so it is available when you configure the Google Tag in the next step
+   - Save your **GA4 Duplicator** tag so it is available when you configure the Google Tag in the next step
    - Note: You do not need to add a trigger to this tag
 
 5. **Fire the duplicator before the Google Tag**
    - Open your **Google Tag** (your GA4 configuration tag)
    - Expand **Advanced Settings** → **Tag Sequencing**
-   - Under **Fire a tag before _Google Tag Name_ fires**, select your **D8A GA4 Duplicator** tag
+   - Under **Fire a tag before _Google Tag Name_ fires**, select your **GA4 Duplicator** tag
 
 6. **Save and Publish**
    - Save your tag
@@ -88,7 +88,7 @@ You can now [test your web tracking setup](#testing-your-web-tracking-setup).
 
 ## Method 2: Redirect all GA4 requests in GTM
 
-⚠️ **Warning:** This method will stop sending data to your GA4 property. Use only if you want to completely redirect tracking to your d8a instance.
+⚠️ **Warning:** This method will stop sending data to your GA4 property. Use only if you want to completely redirect tracking to your property.
 
 ### Steps:
 
@@ -102,7 +102,7 @@ You can now [test your web tracking setup](#testing-your-web-tracking-setup).
 
 3. **Change the Server Container URL**
    - In the tag Configuration settings, add a new parameter called `server_container_url`
-   - Set its value to your d8a tracking domain, e.g. `https://example.org/`
+   - Set its value to your tracking domain, e.g. `https://example.org/`
      :::note
      Google automatically appends `/g/collect` to this value, so do not include `/g/collect` in `server_container_url`.
      :::
@@ -111,7 +111,7 @@ You can now [test your web tracking setup](#testing-your-web-tracking-setup).
 
 ## Method 3: Duplicate GA4 requests with `gtag` directly
 
-This method duplicates requests at the Google Tag (`gtag`) level by adding a second Google tag destination whose `server_container_url` points to d8a.
+This method duplicates requests at the Google Tag (`gtag`) level by adding a second Google tag destination whose `server_container_url` points to your tracking URL.
 
 :::note
 This method assumes `gtag` is already installed directly in your HTML (without web GTM).
@@ -127,8 +127,8 @@ This method assumes `gtag` is already installed directly in your HTML (without w
 
 3. **Add a second config call with `server_container_url`**
    - Add another `gtag('config', ...)` call with a second measurement ID, for example `G-DUPLICATE`. `gtag` ignores IDs that don't start with a Google prefix such as `G-`, and reusing your existing GA4 ID would redirect its traffic instead of duplicating it.
-   - d8a stores this ID with every duplicated event as its measurement ID (the `measurement_id` column). It doesn't select the d8a property: on d8a Cloud the property ID in the URL does, and a self-hosted instance stores every event under its configured `property.id`.
-   - Set `server_container_url` to your d8a tracking URL **without** `/g/collect`, for example `https://global.t.d8a.tech/13370000-1984-0042-0069-c0ffee123456` (Cloud) or `https://d8a.example.org` (self-hosted). Google appends `/g/collect` to this value.
+   - This ID is stored with every duplicated event as its measurement ID (the `measurement_id` column). It doesn't select the property: on Cloud the property ID in the URL does, and a self-hosted instance stores every event under its configured `property.id`.
+   - Set `server_container_url` to your tracking URL **without** `/g/collect`, for example `https://global.t.d8a.tech/13370000-1984-0042-0069-c0ffee123456` (Cloud) or `https://tracking.example.org` (self-hosted). Google appends `/g/collect` to this value.
    - Example:
 
 ```html
@@ -209,8 +209,8 @@ This method assumes you already have a working GA4 client configured in your Goo
    - Go to **Tags** and click **New**
    - Choose the **JSON HTTP request** tag template you just added
    - Configure the tag:
-     - **Destination URL**: `<your-d8a-instance-url>{{Request Path}}?{{Query String}}`
-       - Replace `<your-d8a-installation-url>` with your d8a endpoint URL (e.g., `https://example.org`)
+     - **Destination URL**: `<your-tracking-url>{{Request Path}}?{{Query String}}`
+       - Replace `<your-tracking-url>` with your tracking endpoint URL (e.g., `https://example.org`)
        - For example, your completed Destination URL should look like:  
           `https://example.org{{Request Path}}?{{Query String}}`
          :::note
@@ -233,7 +233,7 @@ This method assumes you already have a working GA4 client configured in your Goo
 
 ## Testing your server-side tracking setup
 
-To test your server-side setup, use the debug mode in Google Tag Manager server-side. This enables you to verify that requests are duplicated correctly to your d8a endpoint. The final URL and d8a server response will be available in the Console tab.
+To test your server-side setup, use the debug mode in Google Tag Manager server-side. This enables you to verify that requests are duplicated correctly to your tracking endpoint. The final URL and the server's response will be available in the Console tab.
 
 ---
 
