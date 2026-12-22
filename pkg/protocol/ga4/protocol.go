@@ -138,6 +138,8 @@ func (p *ga4Protocol) createHitFromLine(ctx *protocol.RequestContext, line strin
 	// Create a temporary request with merged parameters for extracting common fields
 	requestCopy := ctx.Parsed.Clone()
 	requestCopy.QueryParams = mergedParams
+	// The full body is kept in the raw log only; batched hits must not each carry it.
+	requestCopy.Body = []byte{}
 
 	ctxCopy := &protocol.RequestContext{
 		FastHttp: ctx.FastHttp,

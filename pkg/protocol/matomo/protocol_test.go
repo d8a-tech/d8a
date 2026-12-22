@@ -1,8 +1,11 @@
 package matomo
 
 import (
+	"bytes"
 	"errors"
+	"github.com/d8a-tech/d8a/pkg/encoding"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/d8a-tech/d8a/pkg/hits"
@@ -296,4 +299,64 @@ func TestEndpoints(t *testing.T) {
 			},
 		}, proto.Endpoints())
 	})
+}
+
+func TestHitsBulkBodyIsEmptyAndTaskSizeIsLinear(t *testing.T) {
+	// given
+	proto := NewMatomoProtocol(&testPropertyIDExtractor{}, testSettingsRegistry())
+	sizeFor := func(count int) int {
+		lines := make([]string, 0, count)
+		for i := 0; i < count; i++ {
+			lines = append(lines, `"?idsite=1&_id=abc123&action_name=Page"`)
+		}
+		request := &hits.ParsedRequest{
+			QueryParams: url.Values{},
+			Headers:     map[string][]string{},
+			Host:        "example.com",
+			Path:        "/matomo.php",
+			Method:      "POST",
+			Body:        []byte(`{"requests":[` + strings.Join(lines, ",") + `]}`),
+		}
+
+		// when
+		result, err := proto.Hits(&fasthttp.RequestCtx{}, request)
+
+		// then
+		require.NoError(t, err)
+		require.Len(t, result, count)
+		for _, hit := range result {
+			require.NotNil(t, hit.Request.Body)
+			assert.Empty(t, hit.Request.Body)
+		}
+		var buf bytes.Buffer
+		n, err := encoding.CBOREncoder(&buf, result)
+		require.NoError(t, err)
+		return n
+	}
+
+	// when
+	size10, size20, size40 := sizeFor(10), sizeFor(20), sizeFor(40)
+
+	// then
+	assert.InDelta(t, 2.0, float64(size40)/float64(size20), 0.2)
+	assert.InDelta(t, 2.0, float64(size20)/float64(size10), 0.2)
+}
+
+func TestHitsSingleKeepsBody(t *testing.T) {
+	// given
+	proto := NewMatomoProtocol(&testPropertyIDExtractor{}, testSettingsRegistry())
+	request := &hits.ParsedRequest{
+		QueryParams: url.Values{"idsite": []string{"1"}, "_id": []string{"abc123"}},
+		Headers:     map[string][]string{},
+		Method:      "POST",
+		Body:        []byte("x=1"),
+	}
+
+	// when
+	result, err := proto.Hits(&fasthttp.RequestCtx{}, request)
+
+	// then
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	assert.Equal(t, []byte("x=1"), result[0].Request.Body)
 }

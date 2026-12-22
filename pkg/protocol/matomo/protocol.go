@@ -47,6 +47,8 @@ func (p *matomoProtocol) Hits(fhCtx *fasthttp.RequestCtx, request *hits.ParsedRe
 			if err != nil {
 				return nil, err
 			}
+			// The full bulk body is kept in the raw log only.
+			hit.Request.Body = []byte{}
 			theHits = append(theHits, hit)
 		}
 		return theHits, nil

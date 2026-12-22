@@ -289,7 +289,9 @@ func (s *Server) createHits(ctx *fasthttp.RequestCtx, p protocol.Protocol) ([]*h
 
 	rawLogRequest := request
 	if len(hits) > 0 {
-		rawLogRequest = hits[0].Request
+		// Hits of batches carry an empty body; the raw log keeps the original one.
+		rawLogRequest = hits[0].Request.Clone()
+		rawLogRequest.Body = request.Body
 	}
 
 	if err := s.rawLogStorage.Store(rawLogRequest); err != nil {

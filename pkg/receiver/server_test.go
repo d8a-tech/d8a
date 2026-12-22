@@ -535,3 +535,69 @@ func TestHandleRequest_StoresRawLogOnceForSuccessfulZeroHitRequest(t *testing.T)
 	assert.Len(t, rawLogStorage.requests, 1)
 	assert.Equal(t, "192.168.1.123", rawLogStorage.requests[0].IP)
 }
+
+// batchProtocol returns one hit per line, each with an empty body, like batching protocols do.
+type batchProtocol struct {
+	mockProtocol
+}
+
+func (b *batchProtocol) Hits(_ *fasthttp.RequestCtx, request *hits.ParsedRequest) ([]*hits.Hit, error) {
+	result := make([]*hits.Hit, 0, 2)
+	for i := 0; i < 2; i++ {
+		h := hits.New()
+		h.ClientID = hits.ClientID("test_client_id")
+		h.AuthoritativeClientID = h.ClientID
+		h.PropertyID = "test_property_id"
+		h.EventName = "page_view"
+		h.Request = request.Clone()
+		h.Request.Body = []byte{}
+		h.Request.QueryParams.Set("line", fmt.Sprint(i))
+		result = append(result, h)
+	}
+	return result, nil
+}
+
+func TestRawLogKeepsOriginalBodyAndMaskedIP(t *testing.T) {
+	// given
+	rawLog := &capturingRawLogStorage{}
+	storage := &mockStorage{}
+	proto := &batchProtocol{mockProtocol{id: "test_protocol"}}
+	maskRule := NewSimpleHitProcessingRule(func(_ protocol.Protocol, hit *hits.Hit) error {
+		hit.Request.IP = "192.168.1.0"
+		return nil
+	})
+	server := NewServer(
+		storage,
+		rawLog,
+		HitValidatingRuleSet(1024*128, properties.NewStaticSettingsRegistry([]properties.Settings{
+			{PropertyID: "test_property_id", ProtocolID: "test_protocol"},
+		})),
+		[]protocol.Protocol{proto},
+		8080,
+		WithTrustAllProxies(),
+		WithHitProcessingRule(maskRule),
+	)
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Request.Header.SetMethod("POST")
+	ctx.Request.Header.SetHost("example.com")
+	ctx.Request.Header.Set("X-Real-IP", "192.168.1.1")
+	ctx.URI().SetPath("/collect")
+	ctx.Request.SetBodyString("en=a\nen=b")
+
+	// when
+	server.handleRequest(context.Background(), ctx, proto)
+
+	// then
+	assert.Equal(t, fasthttp.StatusNoContent, ctx.Response.StatusCode())
+	if assert.Len(t, storage.hits, 2) {
+		for _, hit := range storage.hits {
+			assert.NotNil(t, hit.Request.Body)
+			assert.Empty(t, hit.Request.Body)
+		}
+	}
+	if assert.Len(t, rawLog.requests, 1) {
+		assert.Equal(t, []byte("en=a\nen=b"), rawLog.requests[0].Body)
+		assert.Equal(t, "192.168.1.0", rawLog.requests[0].IP)
+		assert.Equal(t, []string{"0"}, rawLog.requests[0].QueryParams["line"])
+	}
+}
