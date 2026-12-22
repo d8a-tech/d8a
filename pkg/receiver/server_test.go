@@ -673,7 +673,10 @@ func TestHandleRequest_MaxHitsPerRequest(t *testing.T) {
 	}{
 		{name: "at the limit", hits: 3, wantStatus: fasthttp.StatusNoContent, wantStored: true, wantRawLog: 1, wantBuilt: 3},
 		{name: "one over the limit", hits: 4, wantStatus: fasthttp.StatusRequestEntityTooLarge, wantBuilt: 4},
-		{name: "huge request stops at limit plus one", hits: 1000, wantStatus: fasthttp.StatusRequestEntityTooLarge, wantBuilt: 4},
+		{
+			name: "huge request stops at limit plus one", hits: 1000,
+			wantStatus: fasthttp.StatusRequestEntityTooLarge, wantBuilt: 4,
+		},
 		{name: "error in a later entry", hits: 3, failAt: 3, wantStatus: fasthttp.StatusBadRequest, wantBuilt: 3},
 	}
 	for _, tt := range tests {
