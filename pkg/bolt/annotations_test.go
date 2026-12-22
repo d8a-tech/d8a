@@ -458,8 +458,8 @@ func TestAttachingAnnotationsStoresPayloadsLargerThanABoltKey(t *testing.T) {
 	hit := populated("large", snapshot)
 	encoded, err := f.backend.encodeHits([]*hits.Hit{hit})
 	require.NoError(t, err)
-	require.Greater(t, len(encoded[0]), bolt.MaxKeySize)
-	require.Less(t, len(encoded[0]), protosessions.AnnotationByteFloor)
+	require.Greater(t, len(encoded[0].data), bolt.MaxKeySize)
+	require.Less(t, len(encoded[0].data), protosessions.AnnotationByteFloor)
 
 	// when
 	attached := f.attach(sessionID, 5, []int64{6}, hit)
@@ -501,7 +501,7 @@ func TestReopeningDropsLegacyAnnotationStateAndKeepsSessions(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return nested.Put(legacy[0], []byte{1})
+		return nested.Put(legacy[0].data, []byte{1})
 	}))
 
 	// when

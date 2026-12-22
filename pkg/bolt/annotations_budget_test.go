@@ -157,7 +157,7 @@ func TestTheAnnotationByteBudgetGrowsWithOrdinaryHitsUpToItsCeiling(t *testing.T
 			}
 			encoded, err := f.backend.encodeHits(offered[:1])
 			require.NoError(t, err)
-			size := len(encoded[0])
+			size := len(encoded[0].data)
 
 			// when
 			attached := f.attach(sessionID, 5, sameBucket(len(offered), 6), offered...)
