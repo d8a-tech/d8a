@@ -495,6 +495,8 @@ func buildReceiverServer(cmd *cli.Command, storage receiver.Storage, converter c
 		receiver.WithHost(cmd.String(serverHostFlag.Name)),
 		receiver.WithHitProcessingRule(receiver.IPMasking(settingsRegistry)),
 		trustedProxiesOption(cmd.StringSlice(serverTrustedProxiesFlag.Name)),
+		receiver.WithMaxHitsPerRequest(cmd.Int(receiverMaxHitsPerRequestFlag.Name)),
+		receiver.WithMaxRequestBodyBytes(1024*cmd.Int(receiverMaxRequestKbytesFlag.Name)),
 	)
 }
 

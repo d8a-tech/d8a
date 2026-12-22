@@ -3,6 +3,7 @@ package protocol
 
 import (
 	"io"
+	"iter"
 	"net/http"
 	"net/url"
 
@@ -48,5 +49,8 @@ type Protocol interface {
 	Columns() schema.Columns
 	Interfaces() any
 	Endpoints() []ProtocolEndpoint
-	Hits(*fasthttp.RequestCtx, *hits.ParsedRequest) ([]*hits.Hit, error)
+	// Hits yields the hits of a request, building each one only when requested.
+	// Consumers stop at the first error; implementations stop after yielding an
+	// error or when yield returns false.
+	Hits(*fasthttp.RequestCtx, *hits.ParsedRequest) iter.Seq2[*hits.Hit, error]
 }

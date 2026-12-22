@@ -25,7 +25,7 @@ const (
 )
 
 func (b *boltBatchedIOBackend) annotationsKey(clientID hits.ClientID) []byte {
-	return []byte(fmt.Sprintf("sessions.annotations.%s", clientID))
+	return []byte(fmt.Sprintf("sessions.annotations.%s", boundedKeyPart(string(clientID))))
 }
 
 func ensureAnnotationBuckets(tx *bolt.Tx) error {
@@ -66,7 +66,7 @@ func (b *boltBatchedIOBackend) attach(
 	encoded [][]byte,
 ) ([]bool, error) {
 	attached := make([]bool, len(request.Annotations))
-	closing := mapBucket.Get([]byte(request.ProtoSessionID))
+	closing := mapBucket.Get([]byte(boundedID(request.ProtoSessionID)))
 	if closing == nil {
 		return attached, nil
 	}

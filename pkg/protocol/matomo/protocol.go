@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"iter"
 	"net/url"
 	"strings"
 
@@ -25,38 +26,50 @@ func (p *matomoProtocol) ID() string {
 	return "matomo"
 }
 
-func (p *matomoProtocol) Hits(fhCtx *fasthttp.RequestCtx, request *hits.ParsedRequest) ([]*hits.Hit, error) {
-	body := bytes.TrimSpace(request.Body)
-	if len(body) > 0 && body[0] == '{' {
-		var payload struct {
-			Requests []string `json:"requests"`
-		}
-		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, err
+func (p *matomoProtocol) Hits(fhCtx *fasthttp.RequestCtx, request *hits.ParsedRequest) iter.Seq2[*hits.Hit, error] {
+	return func(yield func(*hits.Hit, error) bool) {
+		body := bytes.TrimSpace(request.Body)
+		if len(body) > 0 && body[0] == '{' {
+			var payload struct {
+				Requests []string `json:"requests"`
+			}
+			if err := json.Unmarshal(body, &payload); err != nil {
+				yield(nil, err)
+				return
+			}
+
+			for _, requestLine := range payload.Requests {
+				hit, err := p.hitFromBulkEntry(fhCtx, request, requestLine)
+				if !yield(hit, err) || err != nil {
+					return
+				}
+			}
+			return
 		}
 
-		theHits := make([]*hits.Hit, 0, len(payload.Requests))
-		for _, requestLine := range payload.Requests {
-			requestLine = strings.TrimSpace(requestLine)
-			requestLine = strings.TrimPrefix(requestLine, "?")
-			params, err := url.ParseQuery(requestLine)
-			if err != nil {
-				return nil, err
-			}
-			hit, err := createHitFromParams(p, params, request, fhCtx)
-			if err != nil {
-				return nil, err
-			}
-			theHits = append(theHits, hit)
-		}
-		return theHits, nil
+		hit, err := createHitFromParams(p, request.QueryParams, request, fhCtx)
+		yield(hit, err)
 	}
+}
 
-	hit, err := createHitFromParams(p, request.QueryParams, request, fhCtx)
+func (p *matomoProtocol) hitFromBulkEntry(
+	fhCtx *fasthttp.RequestCtx,
+	request *hits.ParsedRequest,
+	requestLine string,
+) (*hits.Hit, error) {
+	requestLine = strings.TrimSpace(requestLine)
+	requestLine = strings.TrimPrefix(requestLine, "?")
+	params, err := url.ParseQuery(requestLine)
 	if err != nil {
 		return nil, err
 	}
-	return []*hits.Hit{hit}, nil
+	hit, err := createHitFromParams(p, params, request, fhCtx)
+	if err != nil {
+		return nil, err
+	}
+	// The full bulk body is kept in the raw log only.
+	hit.Request.Body = []byte{}
+	return hit, nil
 }
 
 func (p *matomoProtocol) Endpoints() []protocol.ProtocolEndpoint {

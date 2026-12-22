@@ -21,6 +21,12 @@ Individual hits (tracking requests) are subject to a configurable maximum size l
 - Metadata
  
 
+## Request limits
+
+Two configurable limits apply to a whole tracking request. A request that exceeds either one is rejected with `413 Payload Too Large` and nothing from it is stored:
+- `--receiver-max-hits-per-request` (default 2000): the maximum number of hits in one request, for example the lines of a GA4 batch or the entries of a Matomo bulk request. A request with exactly this many hits is accepted.
+- `--receiver-max-request-kbytes` (default 4096): the maximum size of the request body in kilobytes. A body of exactly this size is accepted.
+
 ## Related configuration
 
 See the [Configuration](./config.md) article for details on available configuration options.

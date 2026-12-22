@@ -163,6 +163,9 @@ func NewAppendHitsToProtoSessionRequest(
 type AppendHitsToProtoSessionResponse struct {
 	Err      error
 	Attached []bool
+	// DroppedHits are the request's hits that can never be stored (they fail to encode). They are
+	// not an error: the other hits were stored.
+	DroppedHits []*hits.Hit
 }
 
 // NewAppendHitsToProtoSessionResponse creates a new append hits response

@@ -3,13 +3,16 @@ package bolt
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"sync"
 
 	"github.com/d8a-tech/d8a/pkg/encoding"
 	"github.com/d8a-tech/d8a/pkg/hits"
 	"github.com/d8a-tech/d8a/pkg/protosessions"
+	"github.com/sirupsen/logrus"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -19,6 +22,25 @@ const (
 	timingWheelBucketsBucket = "buckets"
 	sessionToBucketMapBucket = "sessionToBucket"
 )
+
+// maxKeyValueBytes is the longest request-derived value kept as is in a Bolt key; longer ones are
+// replaced by their sha256 hex digest.
+const maxKeyValueBytes = 256
+
+// boundedKeyPart returns the value itself when it is at most maxKeyValueBytes long, otherwise its
+// sha256 hex digest (64 bytes, so applying it twice changes nothing).
+func boundedKeyPart(value string) string {
+	if len(value) <= maxKeyValueBytes {
+		return value
+	}
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// boundedID is boundedKeyPart for proto-session IDs, used also for the in-memory caches.
+func boundedID(id hits.ClientID) hits.ClientID {
+	return hits.ClientID(boundedKeyPart(string(id)))
+}
 
 type boltBatchedIOBackend struct {
 	db      *bolt.DB
@@ -62,7 +84,7 @@ func NewBatchedProtosessionsIOBackend(
 		// Load existing session-to-bucket mappings into memory
 		return mapBucket.ForEach(func(k, v []byte) error {
 			//nolint:gosec // bucket IDs are always positive
-			sessionToBucketMap[hits.ClientID(k)] = int64(binary.BigEndian.Uint64(v))
+			sessionToBucketMap[boundedID(hits.ClientID(k))] = int64(binary.BigEndian.Uint64(v))
 			return nil
 		})
 	})
@@ -83,11 +105,11 @@ func (b *boltBatchedIOBackend) identifierKey(
 	extractor func(*hits.Hit) string,
 	hit *hits.Hit,
 ) []byte {
-	return []byte(fmt.Sprintf("ids.%s.%s", identifierType, extractor(hit)))
+	return []byte(fmt.Sprintf("ids.%s.%s", identifierType, boundedKeyPart(extractor(hit))))
 }
 
 func (b *boltBatchedIOBackend) protoSessionKey(clientID hits.ClientID) []byte {
-	return []byte(fmt.Sprintf("sessions.hits.%s", clientID))
+	return []byte(fmt.Sprintf("sessions.hits.%s", boundedKeyPart(string(clientID))))
 }
 
 func (b *boltBatchedIOBackend) bucketKey(bucketID int64) []byte {
@@ -206,7 +228,7 @@ func (b *boltBatchedIOBackend) HandleBatch(
 		return nil
 	})
 
-	b.publishAppendResponses(appendHitsRequests, appendResponses, appended, err)
+	b.publishAppendResponses(appendHitsRequests, appendResponses, encoded, appended, err)
 	if err != nil {
 		fillNilGetResponses(getResponses, err)
 		failMarkResponses(markResponses, err)
@@ -226,8 +248,15 @@ func (b *boltBatchedIOBackend) HandleBatch(
 
 // encodedAppend holds an append request's encoded hits and annotations.
 type encodedAppend struct {
-	hits        [][]byte
+	hits        []encodedHit
 	annotations [][]byte
+	dropped     []*hits.Hit // hits that failed to encode, so can never be stored
+}
+
+// encodedHit is a hit's ID (its key in a proto-session bucket) with its encoding.
+type encodedHit struct {
+	id   []byte
+	data []byte
 }
 
 // appendOutcomes collects, inside the transaction, each append request's error and attached
@@ -259,13 +288,18 @@ func (b *boltBatchedIOBackend) preEncodeAppendRequests(
 ) []encodedAppend {
 	encoded := make([]encodedAppend, len(requests))
 	for i, request := range requests {
-		encodedHits, err := b.encodeHits(request.Hits)
-		if err == nil {
+		encodedHits, dropped := b.encodeHitsDroppingFailures(request.Hits)
+		var err error
+		{
 			annotationHits := make([]*hits.Hit, len(request.Annotations))
 			for j, annotation := range request.Annotations {
 				annotationHits[j] = annotation.Hit
 			}
-			encoded[i].annotations, err = b.encodeHits(annotationHits)
+			var encodedAnnotations []encodedHit
+			encodedAnnotations, err = b.encodeHits(annotationHits)
+			for _, annotation := range encodedAnnotations {
+				encoded[i].annotations = append(encoded[i].annotations, annotation.data)
+			}
 		}
 		if err != nil {
 			responses[i] = &protosessions.AppendHitsToProtoSessionResponse{
@@ -274,6 +308,7 @@ func (b *boltBatchedIOBackend) preEncodeAppendRequests(
 			continue
 		}
 		encoded[i].hits = encodedHits
+		encoded[i].dropped = dropped
 	}
 	return encoded
 }
@@ -287,7 +322,7 @@ func (b *boltBatchedIOBackend) processAppendRequests(
 	outcomes *appendOutcomes,
 ) {
 	for i, request := range requests {
-		if responses[i] != nil || len(request.Hits) == 0 {
+		if responses[i] != nil || len(encoded[i].hits) == 0 {
 			continue
 		}
 		keyBucket, err := sessionsBucket.CreateBucketIfNotExists(b.protoSessionKey(request.ProtoSessionID))
@@ -304,6 +339,7 @@ func (b *boltBatchedIOBackend) processAppendRequests(
 func (b *boltBatchedIOBackend) publishAppendResponses(
 	requests []*protosessions.AppendHitsToProtoSessionRequest,
 	responses []*protosessions.AppendHitsToProtoSessionResponse,
+	encoded []encodedAppend,
 	outcomes *appendOutcomes,
 	txErr error,
 ) {
@@ -313,7 +349,7 @@ func (b *boltBatchedIOBackend) publishAppendResponses(
 		}
 		if txErr != nil {
 			responses[i] = &protosessions.AppendHitsToProtoSessionResponse{
-				Err: txErr, Attached: make([]bool, len(request.Annotations)),
+				Err: txErr, Attached: make([]bool, len(request.Annotations)), DroppedHits: encoded[i].dropped,
 			}
 			continue
 		}
@@ -321,43 +357,71 @@ func (b *boltBatchedIOBackend) publishAppendResponses(
 		if attached == nil {
 			attached = make([]bool, len(request.Annotations))
 		}
-		responses[i] = &protosessions.AppendHitsToProtoSessionResponse{Err: outcomes.errs[i], Attached: attached}
+		responses[i] = &protosessions.AppendHitsToProtoSessionResponse{
+			Err: outcomes.errs[i], Attached: attached, DroppedHits: encoded[i].dropped,
+		}
 	}
 }
 
-func (b *boltBatchedIOBackend) encodeHits(hitsToEncode []*hits.Hit) ([][]byte, error) {
-	encodedHits := make([][]byte, 0, len(hitsToEncode))
+// encodeHitsDroppingFailures encodes hits; one that fails to encode never will, so it is returned
+// as dropped (and logged) instead of failing its request.
+func (b *boltBatchedIOBackend) encodeHitsDroppingFailures(hitsToEncode []*hits.Hit) (
+	encodedHits []encodedHit, dropped []*hits.Hit,
+) {
+	encodedHits = make([]encodedHit, 0, len(hitsToEncode))
+	for _, hit := range hitsToEncode {
+		one, err := b.encodeHits([]*hits.Hit{hit})
+		if err != nil {
+			logrus.Errorf("dropping hit %s: it cannot be encoded: %v", hit.ID, err)
+			dropped = append(dropped, hit)
+			continue
+		}
+		encodedHits = append(encodedHits, one...)
+	}
+	return encodedHits, dropped
+}
+
+func (b *boltBatchedIOBackend) encodeHits(hitsToEncode []*hits.Hit) ([]encodedHit, error) {
+	encodedHits := make([]encodedHit, 0, len(hitsToEncode))
 	for _, hit := range hitsToEncode {
 		buf := bytes.NewBuffer(nil)
 		if _, encErr := b.encoder(buf, hit); encErr != nil {
 			return nil, encErr
 		}
-		encodedHit := make([]byte, buf.Len())
-		copy(encodedHit, buf.Bytes())
-		encodedHits = append(encodedHits, encodedHit)
+		data := make([]byte, buf.Len())
+		copy(data, buf.Bytes())
+		encodedHits = append(encodedHits, encodedHit{id: []byte(hitKey(hit.ID, data)), data: data})
 	}
 
 	return encodedHits, nil
 }
 
-// appendEncodedHitsToBucket stores a proto-session's hits, keyed by their encoding, and keeps the
-// count of distinct ones in the bucket's sequence (see ordinaryHitCount).
-func (b *boltBatchedIOBackend) appendEncodedHitsToBucket(bucket *bolt.Bucket, encodedHits [][]byte) error {
+// appendEncodedHitsToBucket stores a proto-session's hits under their ID with the encoding as
+// the value, and keeps the count of distinct ones in the bucket's sequence (see ordinaryHitCount).
+// A hit already stored, in this or the old format (key = encoding, value {1}), is not stored again.
+// The sequence covers what was written even when a later Put fails.
+func (b *boltBatchedIOBackend) appendEncodedHitsToBucket(bucket *bolt.Bucket, encodedHits []encodedHit) error {
 	count := ordinaryHitCount(bucket)
 	var added uint64
-	for _, encodedHit := range encodedHits {
-		if bucket.Get(encodedHit) != nil {
+	var putErr error
+	for _, hit := range encodedHits {
+		if bucket.Get(hit.id) != nil {
 			continue // the same hit again, e.g. from a retried task
 		}
-		if err := bucket.Put(encodedHit, []byte{1}); err != nil {
-			return err
+		if len(hit.data) <= bolt.MaxKeySize && bucket.Get(hit.data) != nil {
+			continue // stored in the old format
+		}
+		if putErr = bucket.Put(hit.id, hit.data); putErr != nil {
+			break
 		}
 		added++
 	}
-	if added == 0 {
-		return nil
+	if added > 0 {
+		if err := bucket.SetSequence(count + added); err != nil && putErr == nil {
+			putErr = err
+		}
 	}
-	return bucket.SetSequence(count + added)
+	return putErr
 }
 
 // ordinaryHitCount returns how many distinct ordinary hits a proto-session's bucket holds. The
@@ -400,11 +464,18 @@ func (b *boltBatchedIOBackend) processGetRequests(
 	}
 }
 
+// copyEncodedHitsFromBucket copies the encoded hits of a proto-session bucket. Old-format entries
+// have the encoding as the key and the value {1}; new ones have the encoding as the value (no
+// encoded hit is one byte long).
 func (b *boltBatchedIOBackend) copyEncodedHitsFromBucket(bucket *bolt.Bucket) ([][]byte, error) {
 	var allHits [][]byte
-	err := bucket.ForEach(func(k, _ []byte) error {
-		copiedHit := make([]byte, len(k))
-		copy(copiedHit, k)
+	err := bucket.ForEach(func(k, v []byte) error {
+		source := v
+		if len(v) == 1 && v[0] == 1 {
+			source = k
+		}
+		copiedHit := make([]byte, len(source))
+		copy(copiedHit, source)
 		allHits = append(allHits, copiedHit)
 		return nil
 	})
@@ -414,12 +485,15 @@ func (b *boltBatchedIOBackend) copyEncodedHitsFromBucket(bucket *bolt.Bucket) ([
 	return allHits, nil
 }
 
+// decodeHits decodes stored hits; an entry that cannot be decoded never will, so it is skipped
+// with an error log and the rest are returned.
 func (b *boltBatchedIOBackend) decodeHits(encodedHits [][]byte) ([]*hits.Hit, error) {
 	decodedHits := make([]*hits.Hit, 0, len(encodedHits))
 	for _, encodedHit := range encodedHits {
 		var decodedHit *hits.Hit
-		if decErr := b.decoder(bytes.NewBuffer(encodedHit), &decodedHit); decErr != nil {
-			return nil, decErr
+		if decErr := b.decoder(bytes.NewBuffer(encodedHit), &decodedHit); decErr != nil || decodedHit == nil {
+			logrus.Errorf("skipping a stored hit that cannot be decoded (%d bytes): %v", len(encodedHit), decErr)
+			continue
 		}
 		decodedHits = append(decodedHits, decodedHit)
 	}
@@ -463,19 +537,19 @@ func (b *boltBatchedIOBackend) processMarkRequests(
 			responses[i] = protosessions.NewMarkProtoSessionClosingForGivenBucketResponse(err)
 			continue
 		}
-		if err := keyBucket.Put([]byte(request.ProtoSessionID), []byte{1}); err != nil {
+		if err := keyBucket.Put([]byte(boundedID(request.ProtoSessionID)), []byte{1}); err != nil {
 			responses[i] = protosessions.NewMarkProtoSessionClosingForGivenBucketResponse(err)
 			continue
 		}
 		// Persist session-to-bucket mapping
 		bucketIDBytes := make([]byte, 8)
 		binary.BigEndian.PutUint64(bucketIDBytes, uint64(request.BucketID)) //nolint:gosec // bucket IDs are always positive
-		if err := mapBucket.Put([]byte(request.ProtoSessionID), bucketIDBytes); err != nil {
+		if err := mapBucket.Put([]byte(boundedID(request.ProtoSessionID)), bucketIDBytes); err != nil {
 			responses[i] = protosessions.NewMarkProtoSessionClosingForGivenBucketResponse(err)
 			continue
 		}
 		// Collect for in-memory map update (applied after transaction commits)
-		mapUpdates[request.ProtoSessionID] = request.BucketID
+		mapUpdates[boundedID(request.ProtoSessionID)] = request.BucketID
 		responses[i] = protosessions.NewMarkProtoSessionClosingForGivenBucketResponse(nil)
 	}
 }
@@ -506,6 +580,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 ) []*protosessions.GetAllProtosessionsForBucketResponse {
 	responses := make([]*protosessions.GetAllProtosessionsForBucketResponse, len(requests))
 	encodedResponses := make([][][][]byte, len(requests))
+	sessionIDs := make([][]hits.ClientID, len(requests))
 	encodedAnnotations := make([]map[hits.ClientID][][]byte, len(requests))
 	// Take a snapshot of the map under read lock
 	b.sessionToBucketMu.RLock()
@@ -526,6 +601,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 				continue
 			}
 			var protoSessions [][][]byte
+			var ids []hits.ClientID
 			encodedAnnotations[i] = make(map[hits.ClientID][][]byte)
 			err := keyBucket.ForEach(func(clientID, _ []byte) error {
 				sessionID := hits.ClientID(clientID)
@@ -537,6 +613,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 				sessionBucket := sessionsBucket.Bucket(sessionKey)
 				if sessionBucket == nil {
 					protoSessions = append(protoSessions, [][]byte{})
+					ids = append(ids, sessionID)
 					return nil
 				}
 				sessionHits, err := b.copyEncodedHitsFromBucket(sessionBucket)
@@ -544,6 +621,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 					return err
 				}
 				protoSessions = append(protoSessions, sessionHits)
+				ids = append(ids, sessionID)
 				// The session's annotations, from the same snapshot: the cutoff for its enrichment.
 				return b.copyAnnotations(annotationsRoot, sessionID, encodedAnnotations[i])
 			})
@@ -553,6 +631,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 			}
 
 			encodedResponses[i] = protoSessions
+			sessionIDs[i] = ids
 		}
 		return nil
 	})
@@ -565,13 +644,25 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 		return responses
 	}
 
-	for i := range requests {
+	b.decodeBucketResponses(responses, encodedResponses, sessionIDs, encodedAnnotations)
+
+	return responses
+}
+
+// decodeBucketResponses fills the responses not yet set from the encoded read results.
+func (b *boltBatchedIOBackend) decodeBucketResponses(
+	responses []*protosessions.GetAllProtosessionsForBucketResponse,
+	encodedResponses [][][][]byte,
+	sessionIDs [][]hits.ClientID,
+	encodedAnnotations []map[hits.ClientID][][]byte,
+) {
+	for i := range responses {
 		if responses[i] != nil {
 			continue
 		}
 
 		decodedProtoSessions := make([][]*hits.Hit, 0, len(encodedResponses[i]))
-		for _, encodedSession := range encodedResponses[i] {
+		for j, encodedSession := range encodedResponses[i] {
 			decodedSession, decErr := b.decodeHits(encodedSession)
 			if decErr != nil {
 				responses[i] = protosessions.NewGetAllProtosessionsForBucketResponse(nil, decErr)
@@ -579,6 +670,7 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 			}
 
 			decodedProtoSessions = append(decodedProtoSessions, decodedSession)
+			encodedAnnotations[i] = rekeyAnnotations(encodedAnnotations[i], sessionIDs[i][j], decodedSession)
 		}
 
 		if responses[i] == nil {
@@ -586,8 +678,6 @@ func (b *boltBatchedIOBackend) GetAllProtosessionsForBucket(
 			responses[i].Annotations = b.decodeAnnotations(encodedAnnotations[i])
 		}
 	}
-
-	return responses
 }
 
 func (b *boltBatchedIOBackend) removeProtoSessionHits(
@@ -607,7 +697,7 @@ func (b *boltBatchedIOBackend) removeProtoSessionHits(
 			}
 		}
 		// Remove from persisted session-to-bucket map
-		if err := mapBucket.Delete([]byte(request.ProtoSessionID)); err != nil {
+		if err := mapBucket.Delete([]byte(boundedID(request.ProtoSessionID))); err != nil {
 			responses[i] = protosessions.NewRemoveProtoSessionHitsResponse(err)
 			continue
 		}
@@ -616,7 +706,7 @@ func (b *boltBatchedIOBackend) removeProtoSessionHits(
 			responses[i] = protosessions.NewRemoveProtoSessionHitsResponse(err)
 			continue
 		}
-		mapDeletions = append(mapDeletions, request.ProtoSessionID)
+		mapDeletions = append(mapDeletions, boundedID(request.ProtoSessionID))
 		responses[i] = protosessions.NewRemoveProtoSessionHitsResponse(nil)
 	}
 	return mapDeletions
@@ -726,4 +816,33 @@ func fillNilBucketResponses(responses []*protosessions.RemoveBucketMetadataRespo
 // Stop closes the BoltDB connection
 func (b *boltBatchedIOBackend) Stop(_ context.Context) error {
 	return b.db.Close()
+}
+
+// rekeyAnnotations moves a proto-session's annotations from its bounded ID (the only one stored)
+// to its real isolated client ID, taken from its first hit, which the orchestrator looks up.
+func rekeyAnnotations(
+	annotations map[hits.ClientID][][]byte, storedID hits.ClientID, sessionHits []*hits.Hit,
+) map[hits.ClientID][][]byte {
+	if len(sessionHits) == 0 || sessionHits[0] == nil {
+		return annotations
+	}
+	realID := protosessions.GetIsolatedClientID(sessionHits[0])
+	if realID == storedID || boundedID(realID) != storedID {
+		return annotations
+	}
+	if values, ok := annotations[storedID]; ok {
+		annotations[realID] = values
+		delete(annotations, storedID)
+	}
+	return annotations
+}
+
+// hitKey is the Bolt key of a hit: its ID, or for a hit without one (not produced by the receiver)
+// the digest of its encoding, because Bolt rejects empty keys.
+func hitKey(id string, encoded []byte) string {
+	if id != "" {
+		return id
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }

@@ -21,3 +21,16 @@ func (e *clientError) clientMessage() string {
 func newClientError(message string) safeClientError {
 	return &clientError{message: message}
 }
+
+// requestTooLargeError is answered with 413.
+type requestTooLargeError struct {
+	message string
+}
+
+func (e *requestTooLargeError) Error() string {
+	return e.message
+}
+
+func (e *requestTooLargeError) clientMessage() string {
+	return e.message
+}
