@@ -1,8 +1,10 @@
 package receiver
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"testing"
 
 	"github.com/d8a-tech/d8a/pkg/hits"
@@ -11,6 +13,7 @@ import (
 	"github.com/d8a-tech/d8a/pkg/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/valyala/fasthttp"
+	fasthttputil "github.com/valyala/fasthttp/fasthttputil"
 )
 
 // mockStorage implements Storage interface for testing
@@ -600,4 +603,125 @@ func TestRawLogKeepsOriginalBodyAndMaskedIP(t *testing.T) {
 		assert.Equal(t, "192.168.1.0", rawLog.requests[0].IP)
 		assert.Equal(t, []string{"0"}, rawLog.requests[0].QueryParams["line"])
 	}
+}
+
+type countingProtocol struct {
+	mockProtocol
+	n int
+}
+
+func (c *countingProtocol) Hits(_ *fasthttp.RequestCtx, request *hits.ParsedRequest) ([]*hits.Hit, error) {
+	result := make([]*hits.Hit, 0, c.n)
+	for i := 0; i < c.n; i++ {
+		h := hits.New()
+		h.ClientID = hits.ClientID("test_client_id")
+		h.AuthoritativeClientID = h.ClientID
+		h.PropertyID = "test_property_id"
+		h.EventName = "page_view"
+		h.Request = request.Clone()
+		result = append(result, h)
+	}
+	return result, nil
+}
+
+func newLimitTestServer(
+	storage Storage, rawLog RawLogStorage, proto protocol.Protocol, opts ...ServerOption,
+) *Server {
+	return NewServer(
+		storage,
+		rawLog,
+		HitValidatingRuleSet(1024*128, properties.NewStaticSettingsRegistry([]properties.Settings{
+			{PropertyID: "test_property_id", ProtocolID: "test_protocol"},
+		})),
+		[]protocol.Protocol{proto},
+		8080,
+		append([]ServerOption{WithTrustAllProxies()}, opts...)...,
+	)
+}
+
+func TestHandleRequest_MaxHitsPerRequest(t *testing.T) {
+	tests := []struct {
+		name       string
+		hits       int
+		wantStatus int
+		wantStored bool
+		wantRawLog int
+	}{
+		{name: "at the limit", hits: 3, wantStatus: fasthttp.StatusNoContent, wantStored: true, wantRawLog: 1},
+		{name: "one over the limit", hits: 4, wantStatus: fasthttp.StatusRequestEntityTooLarge},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// given
+			storage := &mockStorage{}
+			rawLog := &capturingRawLogStorage{}
+			proto := &countingProtocol{mockProtocol: mockProtocol{id: "test_protocol"}, n: tt.hits}
+			server := newLimitTestServer(storage, rawLog, proto, WithMaxHitsPerRequest(3))
+			ctx := &fasthttp.RequestCtx{}
+			ctx.Request.Header.SetMethod("POST")
+			ctx.Request.Header.SetHost("example.com")
+			ctx.URI().SetPath("/collect")
+
+			// when
+			server.handleRequest(context.Background(), ctx, proto)
+
+			// then
+			assert.Equal(t, tt.wantStatus, ctx.Response.StatusCode())
+			assert.Equal(t, tt.wantStored, len(storage.hits) > 0)
+			assert.Len(t, rawLog.requests, tt.wantRawLog)
+		})
+	}
+}
+
+func TestServer_MaxRequestBodyBytes(t *testing.T) {
+	tests := []struct {
+		name       string
+		bodySize   int
+		wantStatus int
+		wantStored bool
+	}{
+		{name: "at the limit", bodySize: 100, wantStatus: fasthttp.StatusNoContent, wantStored: true},
+		{name: "one byte over the limit", bodySize: 101, wantStatus: fasthttp.StatusRequestEntityTooLarge},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// given
+			storage := &mockStorage{}
+			proto := &countingProtocol{
+				mockProtocol: mockProtocol{id: "test_protocol"},
+				n:            1,
+			}
+			server := newLimitTestServer(storage, &capturingRawLogStorage{}, proto, WithMaxRequestBodyBytes(100))
+			ln := fasthttputil.NewInmemoryListener()
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(func() { cancel(); _ = ln.Close() })
+			srv := server.newHTTPServer(ctx)
+			go func() { _ = srv.Serve(ln) }()
+			client := &fasthttp.Client{Dial: func(_ string) (net.Conn, error) { return ln.Dial() }}
+			req := fasthttp.AcquireRequest()
+			resp := fasthttp.AcquireResponse()
+			defer fasthttp.ReleaseRequest(req)
+			defer fasthttp.ReleaseResponse(resp)
+			req.Header.SetMethod("POST")
+			req.SetRequestURI("http://example.com/collect")
+			req.SetBody(bytes.Repeat([]byte("a"), tt.bodySize))
+
+			// when
+			err := client.Do(req, resp)
+
+			// then
+			assert.NoError(t, err)
+			assert.Equal(t, tt.wantStatus, resp.StatusCode())
+			assert.Equal(t, tt.wantStored, len(storage.hits) > 0)
+		})
+	}
+}
+
+func TestNewServer_DefaultRequestLimits(t *testing.T) {
+	// given / when
+	s := NewServer(&mockStorage{}, NewDummyRawLogStorage(), noopValidatingRule{}, nil, 8080)
+
+	// then
+	assert.Equal(t, 2000, s.maxHitsPerRequest)
+	assert.Equal(t, 8192*1024, s.maxRequestBody)
 }
