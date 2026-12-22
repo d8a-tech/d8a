@@ -1,0 +1,80 @@
+name: Image scan
+
+# Scans the published image for known vulnerabilities. Our bot starts it after every release and
+# every night, and reads the FINDING and SCAN DONE lines of the log.
+#
+# The scanner is third-party code, so it gets nothing worth stealing: the job's token has no
+# permissions, no secret is used, nothing is checked out, and the container sees neither the
+# runner's environment nor its files. Keep it that way, and keep the image pinned by digest.
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: 'Digest of the image (sha256:...); empty: the tag latest'
+        required: false
+        type: string
+  # Tries out changes of this file; findings do not fail it.
+  pull_request:
+    paths:
+      - '.github/workflows/image-scan.yml'
+
+permissions: {}
+
+# with pipefail: a list that could not be made must not look like an empty one
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scan:
+    name: Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/d8a-tech/d8a
+      # 0.77.0
+      TRIVY: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+      DIGEST: ${{ inputs.digest }}
+
+    steps:
+      - name: Scan the image
+        run: |
+          if [ -z "$DIGEST" ]; then
+            target="$IMAGE:latest"
+          elif [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            target="$IMAGE@$DIGEST"
+          else
+            echo "The digest is not valid"
+            exit 1
+          fi
+          docker run --rm \
+            --user 65534:65534 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=6g,mode=1777 \
+            --env HOME=/tmp \
+            "$TRIVY" image \
+            --cache-dir /tmp/cache \
+            --image-src remote \
+            --scanners vuln \
+            --severity UNKNOWN,MEDIUM,HIGH,CRITICAL \
+            --ignore-unfixed \
+            --no-progress \
+            --format json \
+            "$target" > "$RUNNER_TEMP/report.json"
+
+      - name: List the findings
+        env:
+          FAIL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          jq -r '"SCANNED " + (.Metadata.RepoDigests[0] | tostring)' "$RUNNER_TEMP/report.json"
+          jq -r '
+            [.Results[] | .Target as $target | (.Vulnerabilities // [])[] | {
+              id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion, fixed: .FixedVersion,
+              severity: .Severity, cvss: ([.CVSS // {} | .[] | .V3Score // .V40Score // empty] | max),
+              target: $target
+            }] | unique[] | "FINDING " + tojson' "$RUNNER_TEMP/report.json" | tee "$RUNNER_TEMP/findings"
+          count=$(wc -l < "$RUNNER_TEMP/findings")
+          echo "SCAN DONE $count"
+          if [ "$FAIL" = true ] && [ "$count" -gt 0 ]; then exit 1; fi
