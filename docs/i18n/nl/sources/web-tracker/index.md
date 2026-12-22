@@ -8,10 +8,6 @@ import TabItem from '@theme/TabItem';
 
 De d8a web tracker biedt een GA4 gtag-achtige API die GA4 gtag-compatibele verzoeken rechtstreeks naar een d8a-collector stuurt. Gebruik hem wanneer je GA4-achtige tracking wilt zonder afhankelijk te zijn van door Google gehoste tags.
 
-:::caution Beta
-De web tracker is momenteel in **beta** - meld gerust eventuele problemen via [GitHub Issues](https://github.com/d8a-tech/d8a/issues).
-:::
-
 ## Snelstart {#quick-start}
 
 <div className="d8a-tabs-border">
