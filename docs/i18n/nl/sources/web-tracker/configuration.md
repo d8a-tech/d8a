@@ -15,6 +15,8 @@ Wanneer dezelfde sleutel op meerdere plaatsen wordt opgegeven, worden waarden al
 
 - Event params > config params > set params > browserstandaarden
 
+Een event behoudt de pagina-URL, de paginatitel en de waarden die gelden op het moment dat het plaatsvindt. Latere `config`- en `set`-aanroepen wijzigen alleen latere events. Voor consent, cookie-instellingen en de tracking-URL geldt wat van toepassing is wanneer het event wordt verzonden.
+
 ## Dataverzameling
 
 Deze opties bepalen waar events naartoe worden gestuurd en hoe ze worden gebatcht.
@@ -95,6 +97,7 @@ Het cookieschrijfgedrag op het bestemmingsdomein respecteert consent en `cookie_
 ## Page view-gedrag
 
 - `send_page_view` (optioneel, standaard: `true`): Bij `true` triggert elke `config`-aanroep automatisch een `page_view`-event voor die property. Stel in op `false` om automatische page views uit te schakelen.
+  - De automatische `page_view` bevat waarden die direct na `config` in hetzelfde script worden ingesteld, bijvoorbeeld met `d8a('set', { user_id: '...' })`. Is een waarde pas later beschikbaar, bijvoorbeeld na een API-aanroep, stel `send_page_view` dan in op `false` en verstuur het `page_view`-event zodra de waarde klaar is.
 
 ## Enhanced measurement {#enhanced-measurement}
 

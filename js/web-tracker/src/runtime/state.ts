@@ -27,6 +27,7 @@ export function createRuntimeState(): RuntimeState {
     incomingDl: null,
     events: [],
     __onEvent: null,
+    __onAutoEvent: null,
     __onConfig: null,
     __onSet: null,
 

@@ -116,6 +116,9 @@ export function installD8a({
   consumer.setOnEvent((name: string, params: Record<string, unknown>) => {
     dispatcher.enqueueEvent(name, params);
   });
+  consumer.setOnAutoEvent((name: string, params: Record<string, unknown>) => {
+    dispatcher.enqueueAfterTask(name, params);
+  });
 
   // Cross-domain linker (`_dl`) for client/session continuity across unrelated domains.
   const linker = createLinker({ windowRef: w, getState: consumer.getState });

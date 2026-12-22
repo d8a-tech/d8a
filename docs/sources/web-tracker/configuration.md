@@ -15,6 +15,8 @@ When the same key is provided in multiple places, values are resolved as:
 
 - Event params > config params > set params > browser defaults
 
+An event keeps the page URL, the page title and the values that apply when it happens. Later `config` and `set` calls change only later events. Consent, cookie settings and the tracking URL are the ones that apply when the event is sent.
+
 ## Data collection
 
 These options control where events are sent and how they are batched.
@@ -95,6 +97,7 @@ Cookie write behavior on the destination domain respects consent and `cookie_upd
 ## Page view behavior
 
 - `send_page_view` (optional, default: `true`): When `true`, each `config` call automatically triggers a `page_view` event for that property. Set to `false` to disable automatic page views.
+  - The automatic `page_view` includes values set right after `config` in the same script, for example with `d8a('set', { user_id: '...' })`. If a value is available only later, for example after an API call, set `send_page_view` to `false` and send the `page_view` event when the value is ready.
 
 ## Enhanced measurement
 

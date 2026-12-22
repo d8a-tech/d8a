@@ -17,6 +17,7 @@ import { resolveCookieSettings } from "../cookies/cookie_settings.ts";
 import { updateAndWriteSharedSession } from "../cookies/session_manager.ts";
 import { attachD8aCollectMetadata } from "../utils/collect_metadata.ts";
 import { isRecord } from "../utils/is_record.ts";
+import { scheduleMicrotask } from "../utils/microtask.ts";
 import type { BrowserContext, PropertyConfig, RuntimeState, WindowLike } from "../types.ts";
 
 function normalizeSendTo(v: unknown) {
@@ -117,10 +118,22 @@ const MAX_QUERY_LENGTH = 2000;
 // Annotations held until the first successful ordinary send; newer ones are dropped.
 const MAX_HELD_ANNOTATIONS = 32;
 
+type Page = Pick<BrowserContext, "dl" | "dt">;
+
 type QueuedEvent = {
   name: string;
   params: Record<string, unknown>;
   opts?: EnqueueEventOptions;
+  /**
+   * The page and the `set` and `config` values when the event was recorded, which describe the
+   * hit. Without it, the current ones are used. Consent, cookies, the endpoint and destinations
+   * are always the ones at sending.
+   */
+  at?: {
+    page: Page;
+    set: Record<string, unknown>;
+    configs: Record<string, PropertyConfig>;
+  };
 };
 
 const isAnnotation = (ev: QueuedEvent) => ev.opts?.annotation === true;
@@ -144,6 +157,8 @@ export function createDispatcher({
   if (!w) throw new Error("createDispatcher: windowRef is required");
 
   const queue: QueuedEvent[] = [];
+  // Automatic events that wait for the current code to finish, with the page they are about.
+  let waiting: Array<{ name: string; params: Record<string, unknown>; page: Page }> = [];
   let timerId: number | null = null;
   // Annotations wait for the first successful ordinary send, except on pagehide.
   let ordinarySent = false;
@@ -196,8 +211,50 @@ export function createDispatcher({
     return s.pageLoadMs;
   }
 
+  function currentPage(): Page {
+    const { dl, dt } = getBrowserContext(w);
+    return { dl, dt };
+  }
+
   function enqueueEvent(name: string, params: Record<string, unknown>, opts?: EnqueueEventOptions) {
-    const ev = { name, params: params || {}, opts };
+    // Events waiting for the current code go first, to keep the order.
+    if (opts?.annotation !== true) recordWaiting();
+    record(name, params, currentPage(), opts);
+  }
+
+  /**
+   * Records an automatic event when the current code has finished, or just before the next
+   * event if that comes first, so that `config` followed by `set` includes the `set` values.
+   */
+  function enqueueAfterTask(name: string, params: Record<string, unknown>) {
+    waiting.push({ name, params, page: currentPage() });
+    if (waiting.length === 1) scheduleMicrotask(recordWaiting);
+  }
+
+  function recordWaiting() {
+    const events = waiting;
+    waiting = [];
+    for (const { name, params, page } of events) {
+      // The current title, unless the same code has already moved to another URL.
+      const now = currentPage();
+      record(name, params, now.dl === page.dl ? now : page);
+    }
+  }
+
+  function record(
+    name: string,
+    params: Record<string, unknown>,
+    page: Page,
+    opts?: EnqueueEventOptions,
+  ) {
+    const state = getState();
+    const ev: QueuedEvent = {
+      name,
+      params: { ...params },
+      opts,
+      // `set` replaces state.set, and `config` replaces the property's entry.
+      at: { page, set: state?.set || {}, configs: { ...state?.propertyConfigs } },
+    };
     if (holding() && isAnnotation(ev)) {
       if (queue.filter(isAnnotation).length >= MAX_HELD_ANNOTATIONS) return;
       queue.push(ev);
@@ -259,6 +316,7 @@ export function createDispatcher({
     useBeacon: boolean;
     concurrent?: boolean;
   }) {
+    recordWaiting();
     if (timerId != null) {
       w.clearTimeout(timerId);
       timerId = null;
@@ -279,12 +337,11 @@ export function createDispatcher({
     const state = getState();
     const pageLoadMs = ensurePageLoadMs();
 
-    const setParams = state?.set && typeof state.set === "object" ? state.set : {};
-    const globalCustomEventParams = getGlobalCustomEventParams(setParams);
+    const currentSet = state?.set && typeof state.set === "object" ? state.set : {};
     const https = isHttps();
-    const debugPrimary = isDebugEnabled({ config: cfgPrimary, setParams });
+    const debugPrimary = isDebugEnabled({ config: cfgPrimary, setParams: currentSet });
     const engagedThresholdSecRaw =
-      cfgPrimary?.session_engagement_time_sec ?? setParams?.session_engagement_time_sec ?? 10;
+      cfgPrimary?.session_engagement_time_sec ?? currentSet?.session_engagement_time_sec ?? 10;
     const engagedThresholdSec = Number.isFinite(Number(engagedThresholdSecRaw))
       ? Number(engagedThresholdSecRaw)
       : 10;
@@ -300,7 +357,7 @@ export function createDispatcher({
     function resolveCookiesFor(propertyCfg: PropertyConfig) {
       return resolveCookieSettings({
         propertyCfg,
-        setParams,
+        setParams: currentSet,
         https,
         state,
         isDebugEnabled,
@@ -338,7 +395,11 @@ export function createDispatcher({
       // Merge global set() custom params into each event; event payload wins.
       // This mirrors gtag semantics for custom params without changing
       // precedence handling for reserved override keys.
-      const eventParams: Record<string, unknown> = { ...globalCustomEventParams, ...rawParams };
+      const setParams = ev.at?.set ?? currentSet;
+      const eventParams: Record<string, unknown> = {
+        ...getGlobalCustomEventParams(setParams),
+        ...rawParams,
+      };
       // Remove routing metadata from params so it doesn't end up in `ep.*`.
       delete eventParams["send_to"];
 
@@ -382,9 +443,11 @@ export function createDispatcher({
             });
       const sendPromises: Array<Promise<unknown>> = [];
       for (const pid of destinations) {
-        const pcfg = getPropertyConfig(getState, pid);
-        const collectBase = resolveTrackingUrl(pcfg);
-        const cs = resolveCookiesFor(pcfg);
+        const currentCfg = getPropertyConfig(getState, pid);
+        const collectBase = resolveTrackingUrl(currentCfg);
+        const cs = resolveCookiesFor(currentCfg);
+        // A property configured after the event has only its current config.
+        const pcfg = ev.at?.configs[pid] ?? currentCfg;
 
         const resolvedUserId = resolveString({
           key: "user_id",
@@ -444,7 +507,10 @@ export function createDispatcher({
         const ignoreReferrer =
           resolveBool({ key: "ignore_referrer", eventParams, config: pcfg, setParams }) === true;
 
-        const browser: BrowserContext & Record<string, unknown> = { ...getBrowserContext(w) };
+        const browser: BrowserContext & Record<string, unknown> = {
+          ...getBrowserContext(w),
+          ...ev.at?.page,
+        };
         const pageLocation = resolveString({
           key: "page_location",
           eventParams,
@@ -638,5 +704,5 @@ export function createDispatcher({
     }
   }
 
-  return { enqueueEvent, flush, flushNow, attachLifecycleFlush };
+  return { enqueueEvent, enqueueAfterTask, flush, flushNow, attachLifecycleFlush };
 }

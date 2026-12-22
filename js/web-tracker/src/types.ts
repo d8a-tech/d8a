@@ -60,6 +60,8 @@ export type RuntimeState = {
   events: RuntimeEvent[];
 
   __onEvent: null | ((name: string, params: Record<string, unknown>) => void);
+  /** Events `config` sends by itself; they wait for the current code to finish. */
+  __onAutoEvent: null | ((name: string, params: Record<string, unknown>) => void);
   __onConfig: null | ((propertyId: string, patchCfg: Record<string, unknown>) => void);
   __onSet: null | ((args: SetCommandArgs) => void);
 

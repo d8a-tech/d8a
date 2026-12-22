@@ -111,6 +111,7 @@ export function createEnhancedMeasurement({
   getState: () => RuntimeState;
   dispatcher: {
     enqueueEvent: (name: string, params: Record<string, unknown>) => void;
+    enqueueAfterTask: (name: string, params: Record<string, unknown>) => void;
     flushNow?: (opts?: { useBeacon?: boolean }) => unknown;
   };
 }) {
@@ -228,7 +229,7 @@ export function createEnhancedMeasurement({
     }
 
     for (const [term, pids] of termToProps.entries()) {
-      dispatcher.enqueueEvent("view_search_results", {
+      dispatcher.enqueueAfterTask("view_search_results", {
         search_term: term,
         send_to: pids,
       });

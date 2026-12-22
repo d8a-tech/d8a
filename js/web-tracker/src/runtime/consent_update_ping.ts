@@ -1,14 +1,6 @@
 import { getEffectiveConsent } from "./consent_resolver.ts";
+import { scheduleMicrotask } from "../utils/microtask.ts";
 import type { ConsentValue, RuntimeState } from "../types.ts";
-
-function scheduleMicrotask(fn: () => void) {
-  if (typeof queueMicrotask === "function") {
-    queueMicrotask(fn);
-    return;
-  }
-  // Fallback (older environments)
-  Promise.resolve().then(fn);
-}
 
 function notifyAnalyticsStorageListeners(s: RuntimeState, value: ConsentValue | undefined) {
   for (const cb of (s.__analyticsStorageListeners || []).slice()) {

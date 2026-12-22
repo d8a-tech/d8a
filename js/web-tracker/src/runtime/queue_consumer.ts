@@ -140,10 +140,10 @@ export function createQueueConsumer({
         }
 
         const sendPv = readSendPageViewFromConfig(patchCfg);
-        if (sendPv !== false && typeof state.__onEvent === "function") {
+        if (sendPv !== false && typeof state.__onAutoEvent === "function") {
           // Auto page_view on config unless explicitly disabled.
           // Target only the configured property to avoid fan-out duplication per config call.
-          state.__onEvent("page_view", { send_to: propertyId });
+          state.__onAutoEvent("page_view", { send_to: propertyId });
         }
         return;
       }
@@ -257,6 +257,9 @@ export function createQueueConsumer({
     getState: () => state,
     setOnEvent: (fn: RuntimeState["__onEvent"]) => {
       state.__onEvent = fn;
+    },
+    setOnAutoEvent: (fn: RuntimeState["__onAutoEvent"]) => {
+      state.__onAutoEvent = fn;
     },
     setOnConfig: (fn: RuntimeState["__onConfig"]) => {
       state.__onConfig = fn;

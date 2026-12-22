@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { installD8a } from "../src/install.ts";
-import { getD8a, makeWindowMock, PROPERTY_ID } from "./test-utils.ts";
+import { getD8a, makeWindowMock, PROPERTY_ID, tick } from "./test-utils.ts";
 
-test("browser context: all browser properties are translated to tracking request parameters", () => {
+test("browser context: all browser properties are translated to tracking request parameters", async () => {
   const w = makeWindowMock({
     location: {
       href: "https://example.test/page?query=1",
@@ -26,6 +26,7 @@ test("browser context: all browser properties are translated to tracking request
     server_container_url: `https://tracker.example.test/${PROPERTY_ID}/d/c`,
   });
 
+  await tick();
   assert.equal(w.fetchCalls.length, 1);
   const u = new URL(w.fetchCalls[0].url);
 
