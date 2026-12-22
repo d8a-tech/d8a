@@ -2,6 +2,7 @@ package d8a
 
 import (
 	_ "embed"
+	"iter"
 	"strings"
 
 	"github.com/d8a-tech/d8a/pkg/columns"
@@ -62,7 +63,7 @@ func (p *d8aProtocol) Endpoints() []protocol.ProtocolEndpoint {
 	}...)
 }
 
-func (p *d8aProtocol) Hits(ctx *fasthttp.RequestCtx, request *hits.ParsedRequest) ([]*hits.Hit, error) {
+func (p *d8aProtocol) Hits(ctx *fasthttp.RequestCtx, request *hits.ParsedRequest) iter.Seq2[*hits.Hit, error] {
 	return p.child.Hits(ctx, request)
 }
 

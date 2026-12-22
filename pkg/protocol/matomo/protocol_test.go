@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"github.com/d8a-tech/d8a/pkg/encoding"
+	"iter"
 	"net/url"
 	"strings"
 	"testing"
@@ -228,7 +229,7 @@ func TestHits(t *testing.T) {
 			}
 
 			// when
-			hitsResult, err := matomoProtocol.Hits(&fasthttp.RequestCtx{}, request)
+			hitsResult, err := collectHits(matomoProtocol.Hits(&fasthttp.RequestCtx{}, request))
 
 			// then
 			if tc.expectError {
@@ -319,7 +320,7 @@ func TestHitsBulkBodyIsEmptyAndTaskSizeIsLinear(t *testing.T) {
 		}
 
 		// when
-		result, err := proto.Hits(&fasthttp.RequestCtx{}, request)
+		result, err := collectHits(proto.Hits(&fasthttp.RequestCtx{}, request))
 
 		// then
 		require.NoError(t, err)
@@ -353,10 +354,49 @@ func TestHitsSingleKeepsBody(t *testing.T) {
 	}
 
 	// when
-	result, err := proto.Hits(&fasthttp.RequestCtx{}, request)
+	result, err := collectHits(proto.Hits(&fasthttp.RequestCtx{}, request))
 
 	// then
 	require.NoError(t, err)
 	require.Len(t, result, 1)
 	assert.Equal(t, []byte("x=1"), result[0].Request.Body)
+}
+
+func collectHits(seq iter.Seq2[*hits.Hit, error]) ([]*hits.Hit, error) {
+	var out []*hits.Hit
+	for hit, err := range seq {
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, hit)
+	}
+	return out, nil
+}
+
+func TestHitsAreBuiltLazily(t *testing.T) {
+	// given
+	proto := NewMatomoProtocol(&testPropertyIDExtractor{}, testSettingsRegistry())
+	request := &hits.ParsedRequest{
+		QueryParams: url.Values{},
+		Headers:     map[string][]string{},
+		Body:        []byte(`{"requests":["?idsite=1&_id=a","?idsite=1&_id=b","?_id=c"]}`),
+	}
+
+	// when
+	n := 0
+	for hit, err := range proto.Hits(&fasthttp.RequestCtx{}, request) {
+		require.NoError(t, err)
+		require.NotNil(t, hit)
+		n++
+		if n == 2 {
+			break
+		}
+	}
+
+	// then the failing third entry was never built
+	assert.Equal(t, 2, n)
+
+	// when consumed fully
+	_, err := collectHits(proto.Hits(&fasthttp.RequestCtx{}, request))
+	assert.Error(t, err)
 }

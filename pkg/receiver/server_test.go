@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"iter"
 	"net"
 	"testing"
 
@@ -52,22 +53,30 @@ func (m *mockProtocol) Endpoints() []protocol.ProtocolEndpoint {
 	}
 }
 
-func (m *mockProtocol) Hits(_ *fasthttp.RequestCtx, request *hits.ParsedRequest) ([]*hits.Hit, error) {
-	if m.hits != nil {
-		for _, hit := range m.hits {
-			hit.Request = request.Clone()
+func (m *mockProtocol) Hits(_ *fasthttp.RequestCtx, request *hits.ParsedRequest) iter.Seq2[*hits.Hit, error] {
+	return func(yield func(*hits.Hit, error) bool) {
+		if m.err != nil {
+			yield(nil, m.err)
+			return
 		}
-		return m.hits, m.err
+		if m.hits != nil {
+			for _, hit := range m.hits {
+				hit.Request = request.Clone()
+				if !yield(hit, nil) {
+					return
+				}
+			}
+			return
+		}
+
+		theHit := hits.New()
+		theHit.ClientID = hits.ClientID("test_client_id")
+		theHit.AuthoritativeClientID = theHit.ClientID
+		theHit.PropertyID = "test_property_id"
+		theHit.EventName = "page_view"
+		theHit.Request = request.Clone()
+		yield(theHit, nil)
 	}
-
-	theHit := hits.New()
-
-	theHit.ClientID = hits.ClientID("test_client_id")
-	theHit.AuthoritativeClientID = theHit.ClientID
-	theHit.PropertyID = "test_property_id"
-	theHit.EventName = "page_view"
-	theHit.Request = request.Clone()
-	return []*hits.Hit{theHit}, m.err
 }
 
 func (m *mockProtocol) Columns() schema.Columns {
@@ -544,20 +553,22 @@ type batchProtocol struct {
 	mockProtocol
 }
 
-func (b *batchProtocol) Hits(_ *fasthttp.RequestCtx, request *hits.ParsedRequest) ([]*hits.Hit, error) {
-	result := make([]*hits.Hit, 0, 2)
-	for i := 0; i < 2; i++ {
-		h := hits.New()
-		h.ClientID = hits.ClientID("test_client_id")
-		h.AuthoritativeClientID = h.ClientID
-		h.PropertyID = "test_property_id"
-		h.EventName = "page_view"
-		h.Request = request.Clone()
-		h.Request.Body = []byte{}
-		h.Request.QueryParams.Set("line", fmt.Sprint(i))
-		result = append(result, h)
+func (b *batchProtocol) Hits(_ *fasthttp.RequestCtx, request *hits.ParsedRequest) iter.Seq2[*hits.Hit, error] {
+	return func(yield func(*hits.Hit, error) bool) {
+		for i := 0; i < 2; i++ {
+			h := hits.New()
+			h.ClientID = hits.ClientID("test_client_id")
+			h.AuthoritativeClientID = h.ClientID
+			h.PropertyID = "test_property_id"
+			h.EventName = "page_view"
+			h.Request = request.Clone()
+			h.Request.Body = []byte{}
+			h.Request.QueryParams.Set("line", fmt.Sprint(i))
+			if !yield(h, nil) {
+				return
+			}
+		}
 	}
-	return result, nil
 }
 
 func TestRawLogKeepsOriginalBodyAndMaskedIP(t *testing.T) {
@@ -608,20 +619,31 @@ func TestRawLogKeepsOriginalBodyAndMaskedIP(t *testing.T) {
 type countingProtocol struct {
 	mockProtocol
 	n int
+	// failAt, when positive, makes the entry with this 1-based index an error.
+	failAt int
+	// built counts the hits pulled by the consumer.
+	built int
 }
 
-func (c *countingProtocol) Hits(_ *fasthttp.RequestCtx, request *hits.ParsedRequest) ([]*hits.Hit, error) {
-	result := make([]*hits.Hit, 0, c.n)
-	for i := 0; i < c.n; i++ {
-		h := hits.New()
-		h.ClientID = hits.ClientID("test_client_id")
-		h.AuthoritativeClientID = h.ClientID
-		h.PropertyID = "test_property_id"
-		h.EventName = "page_view"
-		h.Request = request.Clone()
-		result = append(result, h)
+func (c *countingProtocol) Hits(_ *fasthttp.RequestCtx, request *hits.ParsedRequest) iter.Seq2[*hits.Hit, error] {
+	return func(yield func(*hits.Hit, error) bool) {
+		for i := 0; i < c.n; i++ {
+			c.built++
+			if c.failAt == i+1 {
+				yield(nil, fmt.Errorf("entry %d is invalid", i+1))
+				return
+			}
+			h := hits.New()
+			h.ClientID = hits.ClientID("test_client_id")
+			h.AuthoritativeClientID = h.ClientID
+			h.PropertyID = "test_property_id"
+			h.EventName = "page_view"
+			h.Request = request.Clone()
+			if !yield(h, nil) {
+				return
+			}
+		}
 	}
-	return result, nil
 }
 
 func newLimitTestServer(
@@ -646,16 +668,20 @@ func TestHandleRequest_MaxHitsPerRequest(t *testing.T) {
 		wantStatus int
 		wantStored bool
 		wantRawLog int
+		wantBuilt  int
+		failAt     int
 	}{
-		{name: "at the limit", hits: 3, wantStatus: fasthttp.StatusNoContent, wantStored: true, wantRawLog: 1},
-		{name: "one over the limit", hits: 4, wantStatus: fasthttp.StatusRequestEntityTooLarge},
+		{name: "at the limit", hits: 3, wantStatus: fasthttp.StatusNoContent, wantStored: true, wantRawLog: 1, wantBuilt: 3},
+		{name: "one over the limit", hits: 4, wantStatus: fasthttp.StatusRequestEntityTooLarge, wantBuilt: 4},
+		{name: "huge request stops at limit plus one", hits: 1000, wantStatus: fasthttp.StatusRequestEntityTooLarge, wantBuilt: 4},
+		{name: "error in a later entry", hits: 3, failAt: 3, wantStatus: fasthttp.StatusBadRequest, wantBuilt: 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// given
 			storage := &mockStorage{}
 			rawLog := &capturingRawLogStorage{}
-			proto := &countingProtocol{mockProtocol: mockProtocol{id: "test_protocol"}, n: tt.hits}
+			proto := &countingProtocol{mockProtocol: mockProtocol{id: "test_protocol"}, n: tt.hits, failAt: tt.failAt}
 			server := newLimitTestServer(storage, rawLog, proto, WithMaxHitsPerRequest(3))
 			ctx := &fasthttp.RequestCtx{}
 			ctx.Request.Header.SetMethod("POST")
@@ -669,6 +695,7 @@ func TestHandleRequest_MaxHitsPerRequest(t *testing.T) {
 			assert.Equal(t, tt.wantStatus, ctx.Response.StatusCode())
 			assert.Equal(t, tt.wantStored, len(storage.hits) > 0)
 			assert.Len(t, rawLog.requests, tt.wantRawLog)
+			assert.Equal(t, tt.wantBuilt, proto.built)
 		})
 	}
 }
@@ -723,5 +750,5 @@ func TestNewServer_DefaultRequestLimits(t *testing.T) {
 
 	// then
 	assert.Equal(t, 2000, s.maxHitsPerRequest)
-	assert.Equal(t, 8192*1024, s.maxRequestBody)
+	assert.Equal(t, 4096*1024, s.maxRequestBody)
 }

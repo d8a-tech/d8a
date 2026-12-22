@@ -113,7 +113,7 @@ const (
 	// DefaultMaxHitsPerRequest is the default maximum number of hits in one request.
 	DefaultMaxHitsPerRequest = 2000
 	// DefaultMaxRequestBodyBytes is the default maximum request body size in bytes.
-	DefaultMaxRequestBodyBytes = 8192 * 1024
+	DefaultMaxRequestBodyBytes = 4096 * 1024
 )
 
 // Server holds all server-related dependencies and configuration
@@ -302,14 +302,16 @@ func (s *Server) createHits(ctx *fasthttp.RequestCtx, p protocol.Protocol) ([]*h
 		Body:               bodyCopy,
 	}
 
-	hits, err := p.Hits(ctx, request)
-	if err != nil {
-		return nil, err
-	}
-
-	if s.maxHitsPerRequest > 0 && len(hits) > s.maxHitsPerRequest {
-		return nil, &requestTooLargeError{
-			message: fmt.Sprintf("Too many hits in request: %d, maximum is %d", len(hits), s.maxHitsPerRequest),
+	hits := make([]*hits.Hit, 0, 1)
+	for hit, err := range p.Hits(ctx, request) {
+		if err != nil {
+			return nil, err
+		}
+		hits = append(hits, hit)
+		if s.maxHitsPerRequest > 0 && len(hits) > s.maxHitsPerRequest {
+			return nil, &requestTooLargeError{
+				message: fmt.Sprintf("Too many hits in request, maximum is %d", s.maxHitsPerRequest),
+			}
 		}
 	}
 

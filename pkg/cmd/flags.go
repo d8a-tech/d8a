@@ -76,7 +76,7 @@ var receiverMaxRequestKbytesFlag *cli.IntFlag = &cli.IntFlag{
 	Name:    "receiver-max-request-kbytes",
 	Usage:   "Maximum size of a tracking request body in kilobytes. Requests with a larger body are rejected with 413 Payload Too Large and nothing is stored.", //nolint:lll // it's a description
 	Sources: defaultSourceChain("RECEIVER_MAX_REQUEST_KBYTES", "receiver.max_request_kbytes"),
-	Value:   8192,
+	Value:   4096,
 }
 
 var sessionsTimeoutFlag *cli.DurationFlag = &cli.DurationFlag{
