@@ -12,6 +12,7 @@ import (
 	"github.com/d8a-tech/d8a/pkg/encoding"
 	"github.com/d8a-tech/d8a/pkg/hits"
 	"github.com/d8a-tech/d8a/pkg/protosessions"
+	"github.com/sirupsen/logrus"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -227,7 +228,7 @@ func (b *boltBatchedIOBackend) HandleBatch(
 		return nil
 	})
 
-	b.publishAppendResponses(appendHitsRequests, appendResponses, appended, err)
+	b.publishAppendResponses(appendHitsRequests, appendResponses, encoded, appended, err)
 	if err != nil {
 		fillNilGetResponses(getResponses, err)
 		failMarkResponses(markResponses, err)
@@ -249,6 +250,7 @@ func (b *boltBatchedIOBackend) HandleBatch(
 type encodedAppend struct {
 	hits        []encodedHit
 	annotations [][]byte
+	dropped     []*hits.Hit // hits that failed to encode, so can never be stored
 }
 
 // encodedHit is a hit's ID (its key in a proto-session bucket) with its encoding.
@@ -286,8 +288,9 @@ func (b *boltBatchedIOBackend) preEncodeAppendRequests(
 ) []encodedAppend {
 	encoded := make([]encodedAppend, len(requests))
 	for i, request := range requests {
-		encodedHits, err := b.encodeHits(request.Hits)
-		if err == nil {
+		encodedHits, dropped := b.encodeHitsDroppingFailures(request.Hits)
+		var err error
+		{
 			annotationHits := make([]*hits.Hit, len(request.Annotations))
 			for j, annotation := range request.Annotations {
 				annotationHits[j] = annotation.Hit
@@ -305,6 +308,7 @@ func (b *boltBatchedIOBackend) preEncodeAppendRequests(
 			continue
 		}
 		encoded[i].hits = encodedHits
+		encoded[i].dropped = dropped
 	}
 	return encoded
 }
@@ -318,7 +322,7 @@ func (b *boltBatchedIOBackend) processAppendRequests(
 	outcomes *appendOutcomes,
 ) {
 	for i, request := range requests {
-		if responses[i] != nil || len(request.Hits) == 0 {
+		if responses[i] != nil || len(encoded[i].hits) == 0 {
 			continue
 		}
 		keyBucket, err := sessionsBucket.CreateBucketIfNotExists(b.protoSessionKey(request.ProtoSessionID))
@@ -335,6 +339,7 @@ func (b *boltBatchedIOBackend) processAppendRequests(
 func (b *boltBatchedIOBackend) publishAppendResponses(
 	requests []*protosessions.AppendHitsToProtoSessionRequest,
 	responses []*protosessions.AppendHitsToProtoSessionResponse,
+	encoded []encodedAppend,
 	outcomes *appendOutcomes,
 	txErr error,
 ) {
@@ -344,7 +349,7 @@ func (b *boltBatchedIOBackend) publishAppendResponses(
 		}
 		if txErr != nil {
 			responses[i] = &protosessions.AppendHitsToProtoSessionResponse{
-				Err: txErr, Attached: make([]bool, len(request.Annotations)),
+				Err: txErr, Attached: make([]bool, len(request.Annotations)), DroppedHits: encoded[i].dropped,
 			}
 			continue
 		}
@@ -352,8 +357,28 @@ func (b *boltBatchedIOBackend) publishAppendResponses(
 		if attached == nil {
 			attached = make([]bool, len(request.Annotations))
 		}
-		responses[i] = &protosessions.AppendHitsToProtoSessionResponse{Err: outcomes.errs[i], Attached: attached}
+		responses[i] = &protosessions.AppendHitsToProtoSessionResponse{
+			Err: outcomes.errs[i], Attached: attached, DroppedHits: encoded[i].dropped,
+		}
 	}
+}
+
+// encodeHitsDroppingFailures encodes hits; one that fails to encode never will, so it is returned
+// as dropped (and logged) instead of failing its request.
+func (b *boltBatchedIOBackend) encodeHitsDroppingFailures(hitsToEncode []*hits.Hit) (
+	encodedHits []encodedHit, dropped []*hits.Hit,
+) {
+	encodedHits = make([]encodedHit, 0, len(hitsToEncode))
+	for _, hit := range hitsToEncode {
+		one, err := b.encodeHits([]*hits.Hit{hit})
+		if err != nil {
+			logrus.Errorf("dropping hit %s: it cannot be encoded: %v", hit.ID, err)
+			dropped = append(dropped, hit)
+			continue
+		}
+		encodedHits = append(encodedHits, one...)
+	}
+	return encodedHits, dropped
 }
 
 func (b *boltBatchedIOBackend) encodeHits(hitsToEncode []*hits.Hit) ([]encodedHit, error) {
@@ -460,12 +485,15 @@ func (b *boltBatchedIOBackend) copyEncodedHitsFromBucket(bucket *bolt.Bucket) ([
 	return allHits, nil
 }
 
+// decodeHits decodes stored hits; an entry that cannot be decoded never will, so it is skipped
+// with an error log and the rest are returned.
 func (b *boltBatchedIOBackend) decodeHits(encodedHits [][]byte) ([]*hits.Hit, error) {
 	decodedHits := make([]*hits.Hit, 0, len(encodedHits))
 	for _, encodedHit := range encodedHits {
 		var decodedHit *hits.Hit
-		if decErr := b.decoder(bytes.NewBuffer(encodedHit), &decodedHit); decErr != nil {
-			return nil, decErr
+		if decErr := b.decoder(bytes.NewBuffer(encodedHit), &decodedHit); decErr != nil || decodedHit == nil {
+			logrus.Errorf("skipping a stored hit that cannot be decoded (%d bytes): %v", len(encodedHit), decErr)
+			continue
 		}
 		decodedHits = append(decodedHits, decodedHit)
 	}

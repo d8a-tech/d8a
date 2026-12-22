@@ -348,6 +348,10 @@ func (o *Orchestrator) processBatch(
 		return err
 	}
 	countAnnotations(ctx, appendResps[len(appendReqs):], droppedAnnotations)
+	// Hits that can never be stored are dropped with their metadata, so the task does not retry forever.
+	for _, hit := range droppedByBackend(appendResps) {
+		hitsToDrop[hits.ClientID("dropped:"+hit.ID)] = hit
+	}
 
 	// Collect all hits from evicted proto-sessions (both new hits and existing ones fetched from storage)
 	// and re-queue them so they can be processed again with correct AuthoritativeClientID.
@@ -690,6 +694,18 @@ func (o *Orchestrator) checkHandleBatchResponses(
 		}
 	}
 	return nil
+}
+
+// droppedByBackend returns the hits the backend dropped, logging each.
+func droppedByBackend(appendResps []*AppendHitsToProtoSessionResponse) []*hits.Hit {
+	var dropped []*hits.Hit
+	for _, response := range appendResps {
+		for _, hit := range response.DroppedHits {
+			logrus.Errorf("dropped hit %s of property %q: it cannot be stored", hit.ID, hit.PropertyID)
+			dropped = append(dropped, hit)
+		}
+	}
+	return dropped
 }
 
 // processEvictedProtosessions collects hits from evicted proto-sessions (keyed by isolated storage

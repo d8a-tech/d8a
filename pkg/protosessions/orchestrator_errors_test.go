@@ -85,3 +85,79 @@ func TestAFailedIdentifierLookupRetriesBeforeSavingAnything(t *testing.T) {
 	assert.Equal(t, 0, appends)
 	assert.Equal(t, 0, marks)
 }
+
+func newDroppedHitsHandler(
+	t *testing.T,
+	appendResp func(*AppendHitsToProtoSessionRequest) *AppendHitsToProtoSessionResponse,
+	removed *[]string,
+) (handler func(map[string]string, *hits.HitProcessingTask) *worker.Error) {
+	backend := NewTestBatchedIOBackend(
+		WithAppendHitsHandler(appendResp),
+		WithRemoveAllHitRelatedMetadataHandler(func(r *RemoveAllHitRelatedMetadataRequest) *RemoveAllHitRelatedMetadataResponse {
+			*removed = append(*removed, r.Hit.ID)
+			return &RemoveAllHitRelatedMetadataResponse{}
+		}),
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	orchestrator := NewOrchestrator(
+		ctx, backend,
+		NewGenericKVTimingWheelBackend("protosessions", storage.NewInMemoryKV()),
+		NewTestCloser(),
+		receiver.NewTestStorage(func([]*hits.Hit) error { return nil }),
+		properties.NewTestSettingRegistry(),
+	)
+	t.Cleanup(func() {
+		cancel()
+		orchestrator.Wait()
+	})
+	return NewHandler(orchestrator)
+}
+
+func droppedTestHit(id, client string) *hits.Hit {
+	hit := hits.New()
+	hit.ID = id
+	hit.ClientID, hit.AuthoritativeClientID = hits.ClientID(client), hits.ClientID(client)
+	hit.PropertyID = "p1"
+	hit.Request.ServerReceivedTime = time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	return hit
+}
+
+func TestHitsTheBackendDroppedSucceedAndTheirMetadataIsRemoved(t *testing.T) {
+	// given: the backend drops the hit "bad" (also the only hit of its proto-session)
+	var removed []string
+	handler := newDroppedHitsHandler(t, func(r *AppendHitsToProtoSessionRequest) *AppendHitsToProtoSessionResponse {
+		resp := &AppendHitsToProtoSessionResponse{}
+		for _, h := range r.Hits {
+			if h.ID == "bad" || h.ID == "bad2" {
+				resp.DroppedHits = append(resp.DroppedHits, h)
+			}
+		}
+		return resp
+	}, &removed)
+
+	// when
+	werr := handler(map[string]string{}, &hits.HitProcessingTask{Hits: []*hits.Hit{
+		droppedTestHit("ok", "a"), droppedTestHit("bad", "a"), droppedTestHit("bad2", "b"),
+	}})
+
+	// then
+	assert.Nil(t, werr)
+	assert.ElementsMatch(t, []string{"bad", "bad2"}, removed)
+}
+
+func TestOtherAppendErrorsStillRetryWhenAHitWasDropped(t *testing.T) {
+	// given
+	var removed []string
+	appendErr := errors.New("disk full")
+	handler := newDroppedHitsHandler(t, func(r *AppendHitsToProtoSessionRequest) *AppendHitsToProtoSessionResponse {
+		return &AppendHitsToProtoSessionResponse{Err: appendErr, DroppedHits: r.Hits[:1]}
+	}, &removed)
+
+	// when
+	werr := handler(map[string]string{}, &hits.HitProcessingTask{Hits: []*hits.Hit{droppedTestHit("h", "a")}})
+
+	// then
+	require.NotNil(t, werr)
+	assert.Equal(t, worker.ErrTypeRetryable, werr.Type)
+	assert.ErrorIs(t, werr.Err, appendErr)
+}

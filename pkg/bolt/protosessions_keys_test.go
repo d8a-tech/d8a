@@ -1,7 +1,12 @@
 package bolt
 
 import (
+	"bytes"
+	"errors"
+	"io"
+
 	"context"
+	"github.com/d8a-tech/d8a/pkg/encoding"
 	"strings"
 	"testing"
 
@@ -231,4 +236,56 @@ func TestAnnotationsOfALongProtoSessionIDComeBackUnderItsIsolatedClientID(t *tes
 	require.Len(t, snapshot.Annotations[realID], 1)
 	assert.Equal(t, "note", snapshot.Annotations[realID][0].ID)
 	assert.NotContains(t, snapshot.Annotations, boundedID(long))
+}
+
+func TestAHitThatFailsToEncodeIsDroppedAndTheOthersAreStored(t *testing.T) {
+	// given: an encoder that fails for one hit
+	enc := func(w io.Writer, v any) (int, error) {
+		if hit, ok := v.(*hits.Hit); ok && hit.ID == "bad" {
+			return 0, errors.New("cannot encode")
+		}
+		return encoding.CBOREncoder(w, v)
+	}
+	f := newAnnotationFixtureWith(t, enc, encoding.CBORDecoder)
+	bad := hitWithID("bad")
+
+	// when
+	appended, _, _ := f.backend.HandleBatch(context.Background(),
+		[]*protosessions.AppendHitsToProtoSessionRequest{
+			protosessions.NewAppendHitsToProtoSessionRequest("c1", []*hits.Hit{hitWithID("ok"), bad}),
+			protosessions.NewAppendHitsToProtoSessionRequest("c2", []*hits.Hit{bad}),
+		}, nil, nil)
+
+	// then
+	require.NoError(t, appended[0].Err)
+	assert.Equal(t, []*hits.Hit{bad}, appended[0].DroppedHits)
+	require.NoError(t, appended[1].Err)
+	assert.Equal(t, []*hits.Hit{bad}, appended[1].DroppedHits)
+	assert.Len(t, f.getHits("c1"), 1)
+	require.NoError(t, f.db.View(func(tx *bolt.Tx) error {
+		assert.Nil(t, tx.Bucket([]byte(protoSessionsBucket)).Bucket(f.backend.protoSessionKey("c2")))
+		return nil
+	}))
+}
+
+func TestAnUndecodableStoredEntryIsSkipped(t *testing.T) {
+	// given: a stored entry the decoder rejects
+	dec := func(r io.Reader, v any) error {
+		data, _ := io.ReadAll(r)
+		if bytes.Contains(data, []byte("poison")) {
+			return errors.New("cannot decode")
+		}
+		return encoding.CBORDecoder(bytes.NewReader(data), v)
+	}
+	f := newAnnotationFixtureWith(t, encoding.CBOREncoder, dec)
+	poisoned := hitWithID("p")
+	poisoned.EventName = "poison"
+	require.NoError(t, f.appendHits("c1", hitWithID("ok"), poisoned))
+
+	// when
+	got := f.getHits("c1")
+
+	// then
+	require.Len(t, got, 1)
+	assert.Equal(t, "ok", got[0].ID)
 }
