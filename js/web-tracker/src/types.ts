@@ -32,6 +32,8 @@ export type RuntimeState = {
   // Multi-property support
   propertyIds: string[];
   propertyConfigs: Record<string, PropertyConfig>;
+  /** Each property's config after its first `config` call, for the event about the page load. */
+  firstConfigs: Record<string, PropertyConfig>;
   primaryPropertyId: string;
 
   // Consent

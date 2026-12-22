@@ -97,7 +97,7 @@ Cookie write behavior on the destination domain respects consent and `cookie_upd
 ## Page view behavior
 
 - `send_page_view` (optional, default: `true`): When `true`, each `config` call automatically triggers a `page_view` event for that property. Set to `false` to disable automatic page views.
-  - The automatic `page_view` includes values set right after `config` in the same script, for example with `d8a('set', { user_id: '...' })`. If a value is available only later, for example after an API call, set `send_page_view` to `false` and send the `page_view` event when the value is ready.
+  - The automatic `page_view` uses the values of the `config` call that sends it, and values from `set` right after it in the same script, for example `d8a('set', { user_id: '...' })`. As always, a `config` value wins over a `set` value. If a value is available only later, for example after an API call, set `send_page_view` to `false` and send the `page_view` event when the value is ready.
 
 ## Enhanced measurement
 

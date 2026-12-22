@@ -90,3 +90,31 @@ jobs:
       - name: Test
         working-directory: js/${{ matrix.project }}
         run: npm test
+
+  web-tracker-e2e:
+    name: JS web-tracker (browser tests)
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: 'js/web-tracker/package-lock.json'
+
+      - name: Install dependencies
+        working-directory: js/web-tracker
+        run: npm ci
+
+      - name: Install browsers
+        working-directory: js/web-tracker
+        run: npx playwright install --with-deps chromium firefox webkit
+
+      # Builds first, so the tests run the current source.
+      - name: Browser tests
+        working-directory: js/web-tracker
+        run: npm run test:e2e

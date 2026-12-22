@@ -97,7 +97,7 @@ Het cookieschrijfgedrag op het bestemmingsdomein respecteert consent en `cookie_
 ## Page view-gedrag
 
 - `send_page_view` (optioneel, standaard: `true`): Bij `true` triggert elke `config`-aanroep automatisch een `page_view`-event voor die property. Stel in op `false` om automatische page views uit te schakelen.
-  - De automatische `page_view` bevat waarden die direct na `config` in hetzelfde script worden ingesteld, bijvoorbeeld met `d8a('set', { user_id: '...' })`. Is een waarde pas later beschikbaar, bijvoorbeeld na een API-aanroep, stel `send_page_view` dan in op `false` en verstuur het `page_view`-event zodra de waarde klaar is.
+  - De automatische `page_view` gebruikt de waarden van de `config`-aanroep die hem verstuurt, en waarden uit `set` direct daarna in hetzelfde script, bijvoorbeeld `d8a('set', { user_id: '...' })`. Zoals altijd gaat een `config`-waarde boven een `set`-waarde. Is een waarde pas later beschikbaar, bijvoorbeeld na een API-aanroep, stel `send_page_view` dan in op `false` en verstuur het `page_view`-event zodra de waarde klaar is.
 
 ## Enhanced measurement {#enhanced-measurement}
 

@@ -117,7 +117,7 @@ export function installD8a({
     dispatcher.enqueueEvent(name, params);
   });
   consumer.setOnAutoEvent((name: string, params: Record<string, unknown>) => {
-    dispatcher.enqueueAfterTask(name, params);
+    dispatcher.enqueueAfterTask(name, params, consumer.getState().propertyConfigs);
   });
 
   // Cross-domain linker (`_dl`) for client/session continuity across unrelated domains.

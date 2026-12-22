@@ -1,5 +1,6 @@
 import { createRuntimeState } from "./state.ts";
 import { maybeEmitConsentUpdatePing } from "./consent_update_ping.ts";
+import { copyValue } from "../utils/copy_value.ts";
 import { isRecord } from "../utils/is_record.ts";
 import { ensureArraySlot, getWindowSlot } from "../utils/window_slots.ts";
 import type {
@@ -129,8 +130,9 @@ export function createQueueConsumer({
         }
 
         const existingCfg: PropertyConfig = state.propertyConfigs[propertyId] || {};
-        const patchCfg: PropertyConfig = isRecord(b) ? b : {};
+        const patchCfg: PropertyConfig = isRecord(b) ? copyValue(b) : {};
         state.propertyConfigs[propertyId] = { ...existingCfg, ...patchCfg };
+        state.firstConfigs[propertyId] ??= state.propertyConfigs[propertyId];
 
         const userId = readUserIdFromObject(patchCfg);
         if (userId) state.userId = userId;
@@ -171,7 +173,7 @@ export function createQueueConsumer({
           if (field === "linker") {
             mergeLinkerConfig(state, b);
           } else {
-            state.set = { ...(state.set || {}), [field]: b };
+            state.set = { ...(state.set || {}), [field]: copyValue(b) };
           }
           // Keep `user_id` mirrored in state.userId for convenience.
           if (field === "user_id" && typeof b === "string" && b.trim()) {
@@ -184,7 +186,7 @@ export function createQueueConsumer({
 
         if (isRecord(a)) {
           // Restore object-form `set` (existing behavior).
-          state.set = { ...(state.set || {}), ...a };
+          state.set = { ...(state.set || {}), ...copyValue(a) };
           const userId = readUserIdFromObject(a);
           if (userId) state.userId = userId;
           // Support configuring linker via object-form `set` for consistency with other fields:

@@ -16,6 +16,7 @@ import { resolveBool, resolveString } from "./param_precedence.ts";
 import { resolveCookieSettings } from "../cookies/cookie_settings.ts";
 import { updateAndWriteSharedSession } from "../cookies/session_manager.ts";
 import { attachD8aCollectMetadata } from "../utils/collect_metadata.ts";
+import { copyValue } from "../utils/copy_value.ts";
 import { isRecord } from "../utils/is_record.ts";
 import { scheduleMicrotask } from "../utils/microtask.ts";
 import type { BrowserContext, PropertyConfig, RuntimeState, WindowLike } from "../types.ts";
@@ -119,6 +120,7 @@ const MAX_QUERY_LENGTH = 2000;
 const MAX_HELD_ANNOTATIONS = 32;
 
 type Page = Pick<BrowserContext, "dl" | "dt">;
+type Configs = Record<string, PropertyConfig>;
 
 type QueuedEvent = {
   name: string;
@@ -132,7 +134,7 @@ type QueuedEvent = {
   at?: {
     page: Page;
     set: Record<string, unknown>;
-    configs: Record<string, PropertyConfig>;
+    configs: Configs;
   };
 };
 
@@ -157,8 +159,14 @@ export function createDispatcher({
   if (!w) throw new Error("createDispatcher: windowRef is required");
 
   const queue: QueuedEvent[] = [];
-  // Automatic events that wait for the current code to finish, with the page they are about.
-  let waiting: Array<{ name: string; params: Record<string, unknown>; page: Page }> = [];
+  // Automatic events that wait for the current code to finish, with the page and the `config`
+  // values they are about.
+  let waiting: Array<{
+    name: string;
+    params: Record<string, unknown>;
+    page: Page;
+    configs: Configs;
+  }> = [];
   let timerId: number | null = null;
   // Annotations wait for the first successful ordinary send, except on pagehide.
   let ordinarySent = false;
@@ -219,25 +227,27 @@ export function createDispatcher({
   function enqueueEvent(name: string, params: Record<string, unknown>, opts?: EnqueueEventOptions) {
     // Events waiting for the current code go first, to keep the order.
     if (opts?.annotation !== true) recordWaiting();
-    record(name, params, currentPage(), opts);
+    record(name, params, currentPage(), getState()?.propertyConfigs, opts);
   }
 
   /**
    * Records an automatic event when the current code has finished, or just before the next
    * event if that comes first, so that `config` followed by `set` includes the `set` values.
+   * Its `config` values are the given ones: a later `config` doesn't change them.
    */
-  function enqueueAfterTask(name: string, params: Record<string, unknown>) {
-    waiting.push({ name, params, page: currentPage() });
+  function enqueueAfterTask(name: string, params: Record<string, unknown>, configs: Configs) {
+    // `config` replaces a property's entry in the map, so the entries themselves don't change.
+    waiting.push({ name, params, page: currentPage(), configs: { ...configs } });
     if (waiting.length === 1) scheduleMicrotask(recordWaiting);
   }
 
   function recordWaiting() {
     const events = waiting;
     waiting = [];
-    for (const { name, params, page } of events) {
+    for (const { name, params, page, configs } of events) {
       // The current title, unless the same code has already moved to another URL.
       const now = currentPage();
-      record(name, params, now.dl === page.dl ? now : page);
+      record(name, params, now.dl === page.dl ? now : page, configs);
     }
   }
 
@@ -245,15 +255,15 @@ export function createDispatcher({
     name: string,
     params: Record<string, unknown>,
     page: Page,
+    configs: Configs,
     opts?: EnqueueEventOptions,
   ) {
-    const state = getState();
     const ev: QueuedEvent = {
       name,
-      params: { ...params },
+      params: copyValue({ ...params }),
       opts,
       // `set` replaces state.set, and `config` replaces the property's entry.
-      at: { page, set: state?.set || {}, configs: { ...state?.propertyConfigs } },
+      at: { page, set: getState()?.set || {}, configs: { ...configs } },
     };
     if (holding() && isAnnotation(ev)) {
       if (queue.filter(isAnnotation).length >= MAX_HELD_ANNOTATIONS) return;

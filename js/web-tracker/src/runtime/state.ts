@@ -10,6 +10,7 @@ export function createRuntimeState(): RuntimeState {
     // - primaryPropertyId is the first configured property
     propertyIds: [],
     propertyConfigs: {},
+    firstConfigs: {},
     primaryPropertyId: "",
     consent: {}, // effective consent state (default + update merged)
     consentDefault: {},

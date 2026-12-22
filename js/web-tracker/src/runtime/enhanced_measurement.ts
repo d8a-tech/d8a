@@ -111,7 +111,11 @@ export function createEnhancedMeasurement({
   getState: () => RuntimeState;
   dispatcher: {
     enqueueEvent: (name: string, params: Record<string, unknown>) => void;
-    enqueueAfterTask: (name: string, params: Record<string, unknown>) => void;
+    enqueueAfterTask: (
+      name: string,
+      params: Record<string, unknown>,
+      configs: RuntimeState["firstConfigs"],
+    ) => void;
     flushNow?: (opts?: { useBeacon?: boolean }) => unknown;
   };
 }) {
@@ -229,10 +233,10 @@ export function createEnhancedMeasurement({
     }
 
     for (const [term, pids] of termToProps.entries()) {
-      dispatcher.enqueueAfterTask("view_search_results", {
-        search_term: term,
-        send_to: pids,
-      });
+      const params = { search_term: term, send_to: pids };
+      // Commands queued before the tracker loaded have all run by now: use each property's first
+      // config, as when they run one by one.
+      dispatcher.enqueueAfterTask("view_search_results", params, getState().firstConfigs);
     }
   }
 
