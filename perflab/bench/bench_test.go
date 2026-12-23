@@ -144,3 +144,19 @@ func TestBuildSiteSkipsUnusableResults(t *testing.T) {
 	assert.Equal(t, int64(7), got[0].Origin.Run)
 	assert.FileExists(t, filepath.Join(out, "index.html"))
 }
+
+func TestStorageMetrics_DiskDoesNotDependOnThePeak(t *testing.T) {
+	// given: the same storage cost per hit, but the queue ran further ahead in one sample
+	metrics := func(peakHits int64) measurements {
+		return storageMetrics(
+			&workerSample{Hits: 1000, PeakOpenHits: peakHits}, &boltState{HighWaterBytes: 3000 * peakHits},
+		)
+	}
+
+	// when
+	low, high := metrics(100), metrics(120)
+
+	// then
+	assert.InDelta(t, 3000, low["disk_per_stored_hit"], 0.001)
+	assert.InDelta(t, low["disk_per_stored_hit"], high["disk_per_stored_hit"], 0.001)
+}
