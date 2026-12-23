@@ -149,14 +149,14 @@ type metricInfo struct {
 }
 
 var metricInfos = map[string]metricInfo{
-	"cpu_per_hit":     {unit: "µs", threshold: 0.05},
-	"allocs_per_hit":  {unit: "", threshold: 0.01},
-	"bytes_per_hit":   {unit: "B", threshold: 0.02},
-	"peak_memory":     {unit: "B", threshold: 0.10},
-	"live_heap":       {unit: "B", threshold: 0.05},
-	"disk_high_water": {unit: "B", threshold: 0.03},
-	"latency_p50":     {unit: "µs", threshold: 0.10},
-	"latency_p99":     {unit: "µs", threshold: 0.20},
+	"cpu_per_hit":         {unit: "µs", threshold: 0.05},
+	"allocs_per_hit":      {unit: "", threshold: 0.01},
+	"bytes_per_hit":       {unit: "B", threshold: 0.02},
+	"peak_memory":         {unit: "B", threshold: 0.10},
+	"live_heap":           {unit: "B", threshold: 0.05},
+	"disk_per_stored_hit": {unit: "B", threshold: 0.03},
+	"latency_p50":         {unit: "µs", threshold: 0.10},
+	"latency_p99":         {unit: "µs", threshold: 0.20},
 }
 
 // tValues are two-sided 95% quantiles of Student's t distribution by degrees of freedom, from 1.

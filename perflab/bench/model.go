@@ -66,6 +66,7 @@ func (s *storageScenario) observations(sample *workerSample, state *boltState) m
 		"open_sessions": float64(state.OpenSessions),
 		"peak_ratio":    float64(sample.PeakOpenHits) / max(1, float64(state.OpenHits)),
 		"open_hits":     float64(state.OpenHits),
+		"disk":          float64(state.HighWaterBytes),
 		"hit_pages":     state.HitPages,
 		"decoded_hits":  float64(spooled*int64(s.profile.HitsPerSession)) + float64(s.chunks[len(s.chunks)-1].Hits),
 		"hit_bytes":     float64(state.HitBytes) / max(1, float64(state.OpenHits)),
@@ -109,7 +110,7 @@ func fitModel(medians map[string]float64) (*storageModel, []storagePoint) {
 		raw := func(key string) float64 { return medians[prefix+rawPrefix+key] }
 		p := storagePoint{
 			Profile: storageProfiles[i].Name, OpenSessions: raw("open_sessions"), OpenHits: raw("open_hits"),
-			Disk: medians[prefix+"disk_high_water"], LiveHeap: medians[prefix+"live_heap"],
+			Disk: raw("disk"), LiveHeap: medians[prefix+"live_heap"],
 			PeakMemory: medians[prefix+"peak_memory"],
 		}
 		points = append(points, p)

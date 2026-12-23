@@ -199,16 +199,23 @@ func (s *storageScenario) run(binary, workDir string) (measurements, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := measurements{
-		"cpu_per_hit":     sample.CPUSeconds / float64(sample.Hits) * 1e6,
-		"disk_high_water": float64(state.HighWaterBytes),
-		"live_heap":       float64(sample.LiveHeapBytes),
-		"peak_memory":     float64(sample.PeakAnonBytes),
-	}
+	m := storageMetrics(sample, state)
 	for key, value := range s.observations(sample, state) {
 		m[rawPrefix+key] = value
 	}
 	return m, nil
+}
+
+// storageMetrics returns the compared metrics. The size of Bolt's file depends on the most hits
+// stored at once, which varies with how far the queue runs ahead of the timing wheel. So the file
+// is compared per hit stored at that moment.
+func storageMetrics(sample *workerSample, state *boltState) measurements {
+	return measurements{
+		"cpu_per_hit":         sample.CPUSeconds / float64(sample.Hits) * 1e6,
+		"disk_per_stored_hit": float64(state.HighWaterBytes) / max(1, float64(sample.PeakOpenHits)),
+		"live_heap":           float64(sample.LiveHeapBytes),
+		"peak_memory":         float64(sample.PeakAnonBytes),
+	}
 }
 
 func (s *storageScenario) sample(binary, workDir string) (*workerSample, *boltState, error) {
