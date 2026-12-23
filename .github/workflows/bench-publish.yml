@@ -1,0 +1,159 @@
+# Stores benchmark results in the registry and rebuilds the report. It always runs from master and
+# handles results as untrusted data: it never runs code from the pull request.
+name: Publish benchmark
+
+on:
+  workflow_run:
+    workflows: [ Benchmark ]
+    types: [ completed ]
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/d8a-tech/d8a-bench
+  SITE: https://d8a-tech.github.io/d8a/
+
+jobs:
+  store:
+    name: Store the result
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      pull-requests: write
+    outputs:
+      stored: ${{ steps.origin.outputs.tag }}
+    steps:
+      - name: Find where the result comes from
+        id: origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          RUN: ${{ github.event.workflow_run.id }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+        run: |
+          # Benchmark also "succeeds" when it skips its job, for other labels and comments.
+          artifacts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts" \
+            --jq '[.artifacts[] | select(.name == "bench-result")] | length')
+          if [ "$artifacts" = 0 ]; then
+            echo "No result to publish"
+            exit 0
+          fi
+          case "$EVENT" in
+            push)
+              [ "$BRANCH" = master ] || exit 1
+              echo "tag=master-$RUN" >> "$GITHUB_OUTPUT"
+              exit 0 ;;
+            issue_comment)
+              # Comments run the workflow file of master, so the title can be trusted.
+              pr=$(printf '%s' "$TITLE" | sed -nE 's/^Benchmark PR #([0-9]+)$/\1/p') ;;
+            pull_request)
+              # A fork can change the workflow file, so the pull request must have the label itself.
+              pr=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=all -f head="$OWNER:$BRANCH" |
+                jq -r --arg sha "$SHA" \
+                  '[.[] | select(.head.sha == $sha and any(.labels[]; .name == "🪄 bench"))][0].number // empty') ;;
+          esac
+          [ -n "$pr" ] || { echo "::error::No labeled pull request matches this run"; exit 1; }
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "tag=pr-$pr-$RUN" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.origin.outputs.tag
+        with:
+          ref: master
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        if: steps.origin.outputs.tag
+        with:
+          go-version-file: go.mod
+
+      - uses: oras-project/setup-oras@v1
+        if: steps.origin.outputs.tag
+
+      - uses: actions/download-artifact@v4
+        if: steps.origin.outputs.tag
+        with:
+          name: bench-result
+          path: ${{ runner.temp }}/untrusted
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Check and store
+        if: steps.origin.outputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.origin.outputs.tag }}
+          PR: ${{ steps.origin.outputs.pr }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          go build -o "$RUNNER_TEMP/bench" ./perflab/bench
+          "$RUNNER_TEMP/bench" publish --in "$RUNNER_TEMP/untrusted/result.json" --out result.json --run "$RUN" --pr "${PR:-0}"
+          echo "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          oras push "$IMAGE:$TAG" --artifact-type application/vnd.d8a.bench.v1 \
+            --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            result.json:application/json
+          if [ -n "$PR" ]; then
+            "$RUNNER_TEMP/bench" comment --in result.json --site "$SITE" > comment.md
+            previous=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+              --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- d8a-bench -->"))) | .id' | tail -1)
+            if [ -n "$previous" ]; then
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$previous" -F body=@comment.md --silent
+            else
+              gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md --silent
+            fi
+          fi
+
+  report:
+    name: Rebuild the report
+    needs: store
+    if: needs.store.outputs.stored
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+      pages: write
+      id-token: write
+    # Each run includes all stored results, so a skipped waiting one loses nothing.
+    concurrency:
+      group: bench-report
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - uses: oras-project/setup-oras@v1
+
+      - name: Build the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          oras repo tags "$IMAGE" > tags.txt
+          # The run ID ends each tag and grows with time. Older results stay in the registry.
+          newest() { grep -E "$1" tags.txt | awk -F- '{print $NF, $0}' | sort -rn | head -n "$2" | cut -d' ' -f2; }
+          { newest '^master-[0-9]+$' 60; newest '^pr-[0-9]+-[0-9]+$' 100; } |
+            xargs -P 8 -I{} oras pull "$IMAGE:{}" --output "results/{}"
+          go run ./perflab/bench site --results results --out site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4

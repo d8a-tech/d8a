@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>d8a benchmarks</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+  --series-1: #257de0; --series-2: #f47230; --good: #0aac23; --critical: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --series-1: #338ced; --series-2: #e76624;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 24px; margin: 0 0 16px; }
+h2 { font-size: 18px; margin: 40px 0 4px; }
+h3 { font-size: 14px; margin: 0; }
+h3.gap { margin-top: 24px; }
+p { margin: 4px 0 12px; max-width: 75ch; }
+.muted { color: var(--ink-2); }
+a { color: inherit; }
+.controls { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: end; margin: 12px 0 16px; }
+label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); min-width: 0; }
+select, input { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 8px; max-width: 100%; }
+input { width: 132px; }
+:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+.card { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px; padding: 16px; min-width: 0; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th { text-align: left; font-weight: 500; color: var(--ink-2); }
+th, td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.mark { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.tile strong { display: block; font-size: 22px; font-weight: 600; }
+.tile span { font-size: 13px; color: var(--ink-2); }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 13px; color: var(--ink-2); margin-bottom: 12px; }
+.key { display: inline-block; width: 16px; height: 2px; vertical-align: middle; margin-right: 6px; }
+svg { display: block; width: 100%; height: auto; }
+svg text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 8px 10px; font-size: 13px; z-index: 2; }
+.notice { border-left: 3px solid var(--critical); padding-left: 12px; }
+details { margin-top: 12px; }
+summary { cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>d8a benchmarks</h1>
+  <div class="controls">
+    <label>Run <select id="run"></select></label>
+    <label>Compare with <select id="other"></select></label>
+  </div>
+  <div id="about"></div>
+  <div id="report" hidden>
+    <h2>Speed and memory</h2>
+    <p class="muted">Base and head ran alternately on the same machine, so their change is reliable. Lower is better everywhere.</p>
+    <div class="card scroll"><table id="metrics"></table></div>
+
+    <h2>Bolt storage projection</h2>
+    <p class="muted">Predicts the proto-session store from the costs measured in the run. Change the traffic to see the effect.</p>
+    <div class="controls" id="inputs"></div>
+    <div id="warning"></div>
+    <div class="tiles" id="tiles"></div>
+    <div class="legend" id="legend"></div>
+    <div class="charts" id="charts"></div>
+    <h3 class="gap">Highest Bolt file and heap by kind of session</h3>
+    <p class="muted">Same traffic settings as above, with other session lengths (rows) and hits per session (columns).</p>
+    <div class="card scroll"><table id="matrix"></table></div>
+    <details class="card"><summary>Projection as a table</summary><div class="scroll"><table id="projection"></table></div></details>
+    <details class="card"><summary>How well the model fits the measurements</summary>
+      <p class="muted">Each profile is steady traffic with one kind of session. Predictions far above these numbers of open sessions are extrapolated.</p>
+      <div class="scroll"><table id="fit"></table></div></details>
+    <details class="card"><summary>Assumptions</summary>
+      <ul>
+        <li>All sessions have the given length and number of hits, evenly spread. Session length excludes the timeout.</li>
+        <li>Closing a second of sessions costs the measured time, the warehouse latency and four fsyncs. When that takes over a second, closing falls behind and more sessions stay open.</li>
+        <li>Bolt's file never gets smaller, so disk use is the highest one so far. The queue and spool directories are not included.</li>
+        <li>The heap is an estimate: twice the live heap, as with Go's default GOGC=100. It includes closed sessions that wait in the in-memory spool and the last batch of hits. The process takes more: in the benchmark, which replays traffic much faster than real time, its peak was up to several times higher (see the table above). Pages of Bolt's file in the page cache come on top, but the system can reclaim them.</li>
+        <li>Times come from the benchmark machine. Production hardware may be faster or slower.</li>
+      </ul></details>
+  </div>
+</main>
+<div class="tip" id="tip" hidden></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const svg = (tag, attributes, text) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const REPO = "https://github.com/d8a-tech/d8a";
+const MIB = 2 ** 20;
+
+const compact = v => v.toLocaleString("en", { notation: v >= 1e4 ? "compact" : "standard", maximumFractionDigits: v < 100 ? 1 : 0 });
+function bytes(v) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v.toLocaleString("en", { maximumFractionDigits: v < 10 && i ? 1 : 0 })} ${units[i]}`;
+}
+function duration(seconds) {
+  if (seconds < 1) return `${Math.round(seconds * 1000)} ms`;
+  if (seconds < 120) return `${Math.round(seconds)} s`;
+  if (seconds < 7200) return `${Math.round(seconds / 60)} min`;
+  return `${(seconds / 3600).toFixed(1)} h`;
+}
+const percent = v => `${v > 0 ? "+" : ""}${(v * 100).toFixed(1)}%`;
+const value = (v, unit) => unit === "B" ? bytes(v) : `${compact(v)} ${unit}`.trim();
+
+let results = [];
+const nameOf = r => `${r.origin.kind === "pr" ? `PR #${r.origin.pr}` : "master"} · ${r.head.sha.slice(0, 7)} · ${r.created.slice(0, 10)}`;
+const byRun = id => results.find(r => String(r.origin.run) === id);
+
+function group(label, runs) {
+  const node = el("optgroup", { label });
+  for (const r of runs) node.append(el("option", { value: r.origin.run, textContent: `${nameOf(r)} · ${r.head.title}` }));
+  return node;
+}
+
+function fillRuns(selected) {
+  $("run").replaceChildren(
+    group("Pull requests", results.filter(r => r.origin.kind === "pr")),
+    group("Master", results.filter(r => r.origin.kind === "master")));
+  $("run").value = selected.origin.run;
+}
+
+function fillOthers(run) {
+  const rest = results.filter(r => r !== run);
+  $("other").replaceChildren(
+    el("option", { value: "", textContent: `Its own base · ${run.base.sha.slice(0, 7)}` }),
+    group("Latest from master", rest.filter(r => r.origin.kind === "master").slice(0, 3)),
+    group("Other runs", rest.filter(r => r.origin.kind === "pr").slice(0, 10)));
+}
+
+function row(cells, tag = "td") {
+  const tr = el("tr");
+  for (const cell of cells) {
+    const { text, numeric, mark } = typeof cell === "object" ? cell : { text: cell };
+    const td = el(tag, { className: numeric ? "num" : "" });
+    if (mark) {
+      const dot = el("span", { className: "mark" });
+      dot.style.background = mark;
+      td.append(dot);
+    }
+    td.append(text);
+    tr.append(td);
+  }
+  return tr;
+}
+const num = text => ({ text, numeric: true });
+
+function renderAbout(run, other) {
+  const link = sha => el("a", { href: `${REPO}/commit/${sha}`, textContent: sha.slice(0, 7) });
+  const about = el("p", {}, link(run.head.sha), ` ${run.head.title}, compared with `, link(run.base.sha),
+    ` ${run.base.title}. ${run.rounds} rounds on ${run.env.cpu}, ${run.env.cores} cores, ${run.env.go}. `,
+    el("a", { href: `${REPO}/actions/runs/${run.origin.run}`, textContent: "Workflow run" }));
+  $("about").replaceChildren(about);
+  if (run.lost_hits.some(n => n > 0)) {
+    $("about").append(el("p", { className: "notice", textContent:
+      `Hits whose session was never closed, over all rounds: ${run.lost_hits[0]} on base, ${run.lost_hits[1]} on head.` }));
+  }
+  if (other && other.env.cpu !== run.env.cpu) {
+    $("about").append(el("p", { className: "notice", textContent:
+      `The compared run used another CPU (${other.env.cpu}). Its times can't be compared directly; allocations and disk use can.` }));
+  }
+}
+
+function renderMetrics(run, other) {
+  const head = ["Scenario", "Metric", num("Base"), num("Head"), num("Change"), num("95% interval"), "Result"];
+  if (other) head.push(num(nameOf(other)), num("Head against it"));
+  const body = el("tbody");
+  const verdicts = { same: ["no change"], better: ["better", "var(--good)"], worse: ["worse", "var(--critical)"] };
+  for (const m of run.metrics) {
+    const [text, mark] = verdicts[m.verdict];
+    const cells = [m.scenario, m.metric.replaceAll("_", " "), num(value(m.base, m.unit)), num(value(m.head, m.unit)),
+      num(percent(m.change)), num(`${percent(m.low)} to ${percent(m.high)}`), { text, mark }];
+    if (other) {
+      const match = other.metrics.find(o => o.scenario === m.scenario && o.metric === m.metric);
+      cells.push(num(match ? value(match.head, m.unit) : "–"), num(match ? percent(m.head / match.head - 1) : "–"));
+    }
+    body.append(row(cells));
+  }
+  $("metrics").replaceChildren(el("thead", {}, row(head, "th")), body);
+}
+
+const INPUTS = [
+  { id: "rate", label: "Hits per second", value: 200, min: 0.1 },
+  { id: "hits", label: "Hits per session", value: 10, min: 1 },
+  { id: "length", label: "Session length, min", value: 5, min: 0 },
+  { id: "timeout", label: "Session timeout, min", value: 30, min: 1 },
+  { id: "payload", label: "Stored hit, bytes", min: 1 },
+  { id: "close", label: "Warehouse latency, ms", value: 50, min: 0 },
+  { id: "fsync", label: "Fsync, ms", min: 0 },
+  { id: "hours", label: "Hours to project", value: 48, min: 1, max: 720 },
+];
+
+function buildInputs(run) {
+  $("inputs").replaceChildren(...INPUTS.map(i => {
+    const initial = { payload: Math.round(run.storage.model.hit_bytes), fsync: +(run.env.fsync_seconds * 1000).toFixed(2) }[i.id] ?? i.value;
+    const input = el("input", { type: "number", id: i.id, value: initial, min: i.min, step: "any" });
+    if (i.max) input.max = i.max;
+    input.addEventListener("input", renderProjection);
+    return el("label", {}, i.label, input);
+  }), el("label", {}, "Traffic", (() => {
+    const select = el("select", { id: "shape" }, el("option", { value: "daily", textContent: "Daily wave, peak at double" }),
+      el("option", { value: "flat", textContent: "Constant" }));
+    select.addEventListener("change", renderProjection);
+    return select;
+  })()));
+}
+
+function readInputs() {
+  const out = { shape: $("shape").value };
+  for (const i of INPUTS) {
+    const v = Number($(i.id).value);
+    out[i.id] = Math.min(i.max ?? Infinity, Math.max(i.min, Number.isFinite(v) ? v : i.min));
+  }
+  return out;
+}
+
+// simulate steps through time a minute at a time. Arrivals are kept as a running total of sessions,
+// so the open ones are the difference between two points in time.
+function simulate(model, x) {
+  const step = 60, length = x.length * 60, life = length + x.timeout * 60, fsync = x.fsync / 1000;
+  const total = [0], out = [];
+  const arrivedBy = t => {
+    if (t <= 0) return 0;
+    const i = Math.min(t / step, total.length - 1), low = Math.floor(i);
+    return total[low] + ((total[low + 1] ?? total[low]) - total[low]) * (i - low);
+  };
+  const pages = size => size <= 3996 ? 1 : 1 + size / 2048; // the same as hitPages in model.go
+  let ingested = 0, wheel = 0, peakDisk = 0;
+  for (let t = step; t <= x.hours * 3600; t += step) {
+    const shape = x.shape === "daily" ? 1 - Math.cos(2 * Math.PI * t / 86400) : 1;
+    total.push(total[total.length - 1] + x.rate * shape / x.hits * step);
+    const batchTime = model.batch_base + 4 * fsync + model.batch_per_hit * x.rate * shape;
+    ingested = Math.min(t, ingested + step / Math.max(batchTime, 1e-9));
+    const open = arrivedBy(ingested) - arrivedBy(wheel - life);
+    const closing = (arrivedBy(wheel - life + step) - arrivedBy(wheel - life)) / step;
+    const bucketTime = model.bucket_base + 4 * fsync + (closing > 0 ? x.close / 1000 : 0) + model.bucket_per_open_session * open +
+      closing * (model.bucket_per_closed_session + x.hits * model.bucket_per_closed_hit);
+    wheel = Math.min(ingested, wheel + step / Math.max(bucketTime, 1e-9));
+    const front = arrivedBy(wheel - life), sessions = arrivedBy(ingested) - front;
+    const active = arrivedBy(ingested) - Math.max(front, arrivedBy(ingested - length));
+    const hits = (sessions - active) * x.hits + active * (x.hits + 1) / 2;
+    let disk = model.disk_per_session * sessions + model.disk_per_hit_page *
+      ((sessions - active) * pages(x.hits * x.payload) + active * pages((x.hits + 1) / 2 * x.payload));
+    if (disk > 16 * MIB) disk += 16 * MIB; // Bolt grows the file by this much at a time
+    peakDisk = Math.max(peakDisk, disk);
+    // Closed sessions wait in the spool, at most 100 of them or for 35 s; two seconds of them are being closed.
+    // The last batch from the queue holds a second of hits.
+    const decoded = (Math.min(100, closing * 35) + 2 * closing) * x.hits + x.rate * shape;
+    out.push({ t, sessions, hits, disk: peakDisk, memory: 2 * (model.heap_base + model.heap_per_session * sessions + model.heap_per_decoded_hit * decoded),
+      lag: t - wheel, load: Math.max(batchTime, bucketTime) });
+  }
+  return out;
+}
+
+const CHARTS = [
+  { key: "disk", title: "Bolt file", format: bytes, binary: true },
+  { key: "memory", title: "Go heap, estimated", format: bytes, binary: true },
+  { key: "sessions", title: "Open sessions", format: compact },
+  { key: "lag", title: "Delay in closing sessions", format: duration, floor: 60 },
+];
+
+function niceStep(max, binary) {
+  const unit = binary ? 1024 ** Math.floor(Math.log(Math.max(max, 1)) / Math.log(1024)) : 1;
+  const raw = max / unit / 4, power = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 5, 10].map(n => n * power).find(n => n >= raw) * unit;
+}
+
+const hoursLabel = t => t >= 3 * 86400 ? `${+(t / 86400).toFixed(1)} d` : `${+(t / 3600).toFixed(1)} h`;
+
+function drawChart(chart, series) {
+  const W = 360, H = 200, left = 58, right = 12, top = 10, bottom = 24;
+  const end = series[0].points.at(-1).t;
+  const max = Math.max(chart.floor ?? 1e-9, ...series.flatMap(s => s.points.map(p => p[chart.key])));
+  const step = niceStep(max, chart.binary), limit = Math.ceil(max / step) * step;
+  const X = t => left + t / end * (W - left - right), Y = v => H - bottom - v / limit * (H - top - bottom);
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${chart.title} over time`, tabindex: 0 });
+  for (let v = 0; v <= limit * 1.0001; v += step) {
+    root.append(svg("line", { x1: left, x2: W - right, y1: Y(v), y2: Y(v), stroke: v ? "var(--grid)" : "var(--axis)" }));
+    root.append(svg("text", { x: left - 6, y: Y(v) + 4, "text-anchor": "end" }, chart.format(v)));
+  }
+  for (const f of [0, 0.5, 1]) {
+    root.append(svg("text", { x: X(end * f), y: H - 6, "text-anchor": f === 1 ? "end" : f ? "middle" : "start" }, hoursLabel(end * f)));
+  }
+  for (const s of [...series].reverse()) {
+    const d = s.points.map((p, i) => `${i ? "L" : "M"}${X(p.t).toFixed(1)},${Y(p[chart.key]).toFixed(1)}`).join("");
+    root.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round" }));
+  }
+  const hair = svg("line", { y1: top, y2: H - bottom, stroke: "var(--axis)", visibility: "hidden" });
+  root.append(hair);
+  let index = series[0].points.length - 1;
+  const show = () => {
+    const p = series[0].points[index], box = root.getBoundingClientRect(), x = X(p.t);
+    hair.setAttribute("x1", x); hair.setAttribute("x2", x); hair.setAttribute("visibility", "visible");
+    $("tip").replaceChildren(el("div", { className: "muted", textContent: `After ${hoursLabel(p.t)}` }), ...series.map(s => {
+      const key = el("span", { className: "key" });
+      key.style.background = s.color;
+      return el("div", {}, key, el("strong", { textContent: chart.format(s.points[index][chart.key]) }), ` ${s.name}`);
+    }));
+    $("tip").hidden = false;
+    const width = $("tip").offsetWidth, at = box.left + x / W * box.width;
+    $("tip").style.left = `${Math.max(4, at + 12 + width > innerWidth ? at - width - 12 : at + 12)}px`;
+    $("tip").style.top = `${box.top + 8}px`;
+  };
+  const hide = () => { $("tip").hidden = true; hair.setAttribute("visibility", "hidden"); };
+  root.addEventListener("pointermove", e => {
+    const box = root.getBoundingClientRect();
+    const t = ((e.clientX - box.left) / box.width * W - left) / (W - left - right);
+    index = Math.max(0, Math.min(series[0].points.length - 1, Math.round(t * series[0].points.length) - 1));
+    show();
+  });
+  root.addEventListener("pointerleave", hide);
+  root.addEventListener("focus", show);
+  root.addEventListener("blur", hide);
+  root.addEventListener("keydown", e => {
+    const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!move) return;
+    e.preventDefault();
+    const by = Math.max(1, Math.round(series[0].points.length / 48));
+    index = Math.max(0, Math.min(series[0].points.length - 1, index + move * by));
+    show();
+  });
+  return el("div", { className: "card" }, el("h3", { textContent: chart.title }), root);
+}
+
+let current;
+function renderProjection() {
+  const { run, other } = current, x = readInputs();
+  const thin = points => points.filter((_, i) => (i + 1) % Math.ceil(points.length / 480) === 0 || i === points.length - 1);
+  const full = simulate(run.storage.model, x);
+  const series = [
+    { name: `Head ${run.head.sha.slice(0, 7)}`, color: "var(--series-1)", points: thin(full) },
+    { name: other ? nameOf(other) : `Base ${run.base.sha.slice(0, 7)}`, color: "var(--series-2)",
+      points: thin(simulate((other ? other.storage : run.base_storage).model, x)) },
+  ];
+  const peak = key => full.reduce((m, p) => Math.max(m, p[key]), 0);
+  const last = full.at(-1), load = peak("load");
+  const tile = (text, label) => el("div", { className: "card tile" }, el("strong", { textContent: text }), el("span", { textContent: label }));
+  $("tiles").replaceChildren(tile(bytes(last.disk), "Bolt file at the end"), tile(bytes(peak("memory")), "Highest Go heap, estimated"),
+    tile(compact(peak("hits")), "Most hits held at once"), tile(`${(load * 100).toFixed(load < 0.1 ? 1 : 0)}%`, "Peak load of the busiest step"));
+  $("warning").replaceChildren(...(load > 1 ? [el("p", { className: "notice", textContent:
+    "Over 100% load: d8a can't keep up with this traffic, so sessions close late and the file keeps growing until the load drops." })] : []));
+  $("legend").replaceChildren(...series.map(s => {
+    const key = el("span", { className: "key" });
+    key.style.background = s.color;
+    return el("span", {}, key, s.name);
+  }));
+  $("charts").replaceChildren(...CHARTS.map(c => drawChart(c, series)));
+  const body = el("tbody");
+  for (let i = 1; i <= 12; i++) {
+    const p = full[Math.round(full.length * i / 12) - 1];
+    if (p) body.append(row([hoursLabel(p.t), ...CHARTS.map(c => num(c.format(p[c.key])))]));
+  }
+  const cell = (length, hits) => {
+    const points = simulate(run.storage.model, { ...x, length, hits, hours: Math.min(x.hours, 48) });
+    const top = key => points.reduce((m, p) => Math.max(m, p[key]), 0);
+    return num(`${bytes(top("disk"))} / ${bytes(top("memory"))}`);
+  };
+  const lengths = [0, 1, 5, 15, 30, 60], counts = [1, 3, 10, 30, 100];
+  $("matrix").replaceChildren(el("thead", {}, row(["Session length", ...counts.map(n => num(`${n} ${n > 1 ? "hits" : "hit"}`))], "th")),
+    el("tbody", {}, ...lengths.map(length => row([`${length} min`, ...counts.map(n => cell(length, n))]))));
+  $("projection").replaceChildren(el("thead", {}, row(["After", ...CHARTS.map(c => num(`${c.title} (head)`))], "th")), body);
+}
+
+function renderFit(run) {
+  const body = el("tbody");
+  for (const p of run.storage.points) {
+    body.append(row([p.profile, num(compact(p.open_sessions)), num(compact(p.open_hits)), num(bytes(p.disk)), num(bytes(p.disk_model)),
+      num(bytes(p.live_heap)), num(bytes(p.heap_model)), num(bytes(p.peak_memory))]));
+  }
+  $("fit").replaceChildren(el("thead", {}, row(["Profile", num("Open sessions"), num("Open hits"), num("Disk measured"),
+    num("Disk predicted"), num("Live heap measured"), num("Live heap predicted"), num("Peak process memory")], "th")), body);
+}
+
+function render(keepInputs) {
+  const run = byRun($("run").value), other = byRun($("other").value);
+  current = { run, other };
+  history.replaceState(null, "", `?run=${run.origin.run}${other ? `&with=${other.origin.run}` : ""}`);
+  renderAbout(run, other);
+  renderMetrics(run, other);
+  if (!keepInputs) buildInputs(run);
+  renderFit(run);
+  renderProjection();
+  $("report").hidden = false;
+}
+
+async function start() {
+  results = await (await fetch("results.json", { cache: "no-cache" })).json() ?? [];
+  if (!results.length) {
+    $("about").textContent = "No benchmark has run yet.";
+    return;
+  }
+  const query = new URLSearchParams(location.search);
+  const run = byRun(query.get("run")) ?? results[0];
+  if (query.has("run") && !byRun(query.get("run"))) history.replaceState(null, "", "?");
+  fillRuns(run);
+  fillOthers(run);
+  if (byRun(query.get("with"))) $("other").value = query.get("with");
+  if ($("other").selectedIndex < 0) $("other").value = "";
+  $("run").addEventListener("change", () => { fillOthers(byRun($("run").value)); render(false); });
+  $("other").addEventListener("change", () => render(true));
+  render(false);
+}
+start().catch(error => { $("about").textContent = `The results could not be loaded: ${error.message}`; });
+</script>
+</body>
+</html>
