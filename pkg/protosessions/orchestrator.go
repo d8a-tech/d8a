@@ -28,11 +28,9 @@ type Orchestrator struct {
 	evictionStrategy                EvictionStrategy
 	identifierIsolationGuardFactory IdentifierIsolationGuardFactory
 
-	nextBucketRequests  chan []*GetAllProtosessionsForBucketRequest
-	nextBucketResponses chan []*GetAllProtosessionsForBucketResponse
-	lastFailedResponses chan []*GetAllProtosessionsForBucketResponse
-
-	processBucketAlreadyRan bool
+	// bucketFetches are the fetches whose data was not used up yet, by bucket: the one being
+	// processed and the next one. Only the timing wheel loop uses the map.
+	bucketFetches map[int64]*bucketFetch
 
 	processBatchHist     metric.Float64Histogram
 	conflictCheckHist    metric.Float64Histogram
@@ -158,10 +156,7 @@ func NewOrchestrator(
 		settingsRegistry:                settingsRegistry,
 		evictionStrategy:                RewriteIDAndUpdateInPlaceStrategy,
 		identifierIsolationGuardFactory: NewDefaultIdentifierIsolationGuardFactory(),
-		processBucketAlreadyRan:         false,
-		nextBucketRequests:              make(chan []*GetAllProtosessionsForBucketRequest),
-		nextBucketResponses:             make(chan []*GetAllProtosessionsForBucketResponse),
-		lastFailedResponses:             make(chan []*GetAllProtosessionsForBucketResponse, 1),
+		bucketFetches:                   make(map[int64]*bucketFetch),
 
 		// metrics
 		processBatchHist:     processBatchHist,
@@ -186,18 +181,13 @@ func NewOrchestrator(
 		option(o)
 	}
 	o.timingWheel.Start(ctx)
-	o.backendWorkers.Add(1)
-	go func() {
-		defer o.backendWorkers.Done()
-		o.prefillNextBuckets()
-	}()
 	go o.logProtoSessionsHitsEveryMinute(ctx)
 	return o
 }
 
 // Wait blocks until the orchestrator's goroutines that use the backend have exited, after its
 // context was cancelled: the timing wheel loop (including a bucket being closed) and the bucket
-// prefetcher. Call it before closing the backend's storage.
+// fetches. Call it before closing the backend's storage.
 func (o *Orchestrator) Wait() {
 	<-o.timingWheel.stopped
 	o.backendWorkers.Wait()
@@ -804,36 +794,23 @@ func (o *Orchestrator) processBucket(
 
 	o.recordAndWarnLag(ctx, bucketNumber)
 
-	// Look-ahead prefetch: while processing bucket N, we fetch bucket N+1 in the background.
-	// The prefillNextBuckets goroutine handles these requests asynchronously.
-	// On first run, we bootstrap by requesting the current bucket synchronously.
-	// Fire off the prefetch for next bucket - by the time we finish processing current bucket,
-	// next bucket's data will likely be ready, hiding I/O latency during catch-up scenarios.
-	o.triggerBucketPrefetch(bucketNumber)
+	// Look-ahead prefetch: while processing bucket N, we fetch bucket N+1 in the background. By the
+	// time we finish the current bucket, the next one's data will likely be ready, hiding I/O latency
+	// during catch-up scenarios.
+	current := o.fetchBucket(bucketNumber)
+	o.fetchBucket(bucketNumber + 1)
 
 	getProtosessionsStart := time.Now()
-	// This blocks until the prefetch worker delivers the data (either freshly fetched
-	// or already waiting from the previous iteration's look-ahead).
-	var responses []*GetAllProtosessionsForBucketResponse
 	select {
-	case responses = <-o.lastFailedResponses:
-	default:
-		select {
-		case responses = <-o.nextBucketResponses:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	case <-current.done:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-
 	o.getProtosessionsHist.Record(ctx, time.Since(getProtosessionsStart).Seconds())
 
-	// The batch contains data from single bucket anyway
-	if len(responses) == 0 {
-		return nil
-	}
-
-	response := responses[0]
+	response := current.response
 	if response.Err != nil {
+		delete(o.bucketFetches, bucketNumber) // the retry fetches it again
 		return response.Err
 	}
 
@@ -844,29 +821,27 @@ func (o *Orchestrator) processBucket(
 		response.ProtoSessions,
 	)
 	if err != nil {
-		o.lastFailedResponses <- responses
 		return err
 	}
 
 	// The annotations read in the same snapshot travel with their hits to the Closer. A retry
-	// reuses this response, so it gets the same annotations.
+	// reuses this fetch, so it gets the same annotations.
 	protoSessionsBatch = appendSnapshotAnnotations(protoSessionsBatch, response.Annotations)
 
 	// This is the moment proto-sessions become actual sessions. The Closer is responsible for
 	// computing session-level aggregates from hits and publishing them to the warehouse.
 	// After this point, the session data is persisted and proto-session state can be discarded.
 	if err := o.closeBatch(ctx, protoSessionsBatch, totalHits); err != nil {
-		o.lastFailedResponses <- responses
 		return err
 	}
 
 	// Cleanup phase: now that sessions are persisted, we remove all transient proto-session state.
 	// This includes the hit data, identifier conflict metadata, and the bucket registration itself.
 	if err := o.cleanupBucket(ctx, bucketNumber, removeHitReqs, removeMetadataReqs); err != nil {
-		o.lastFailedResponses <- responses
 		return err
 	}
 
+	delete(o.bucketFetches, bucketNumber)
 	return nil
 }
 
@@ -882,26 +857,30 @@ func (o *Orchestrator) recordAndWarnLag(ctx context.Context, bucketNumber int64)
 	o.processingLagGauge.Record(ctx, lag.Seconds())
 }
 
-// triggerBucketPrefetch handles the look-ahead prefetch pattern for bucket data.
-func (o *Orchestrator) triggerBucketPrefetch(bucketNumber int64) {
-	if !o.processBucketAlreadyRan {
-		o.processBucketAlreadyRan = true
-		select {
-		case o.nextBucketRequests <- []*GetAllProtosessionsForBucketRequest{
-			NewGetAllProtosessionsForBucketRequest(bucketNumber),
-		}:
-		case <-o.ctx.Done():
-			return
-		}
+// bucketFetch is a read of one bucket's proto-sessions. The response is set once done is closed.
+type bucketFetch struct {
+	done     chan struct{}
+	response *GetAllProtosessionsForBucketResponse
+}
+
+// fetchBucket returns the bucket's fetch, starting it in the background unless it already runs or
+// its data was kept. Data is always looked up by bucket: closing one bucket's proto-sessions while
+// removing another bucket would leave the other's open forever.
+func (o *Orchestrator) fetchBucket(bucketNumber int64) *bucketFetch {
+	if fetch, ok := o.bucketFetches[bucketNumber]; ok {
+		return fetch
 	}
+	fetch := &bucketFetch{done: make(chan struct{})}
+	o.bucketFetches[bucketNumber] = fetch
+	o.backendWorkers.Add(1)
 	go func() {
-		select {
-		case o.nextBucketRequests <- []*GetAllProtosessionsForBucketRequest{
-			NewGetAllProtosessionsForBucketRequest(bucketNumber + 1),
-		}:
-		case <-o.ctx.Done():
-		}
+		defer o.backendWorkers.Done()
+		defer close(fetch.done)
+		fetch.response = o.backend.GetAllProtosessionsForBucket(o.ctx, []*GetAllProtosessionsForBucketRequest{
+			NewGetAllProtosessionsForBucketRequest(bucketNumber),
+		})[0]
 	}()
+	return fetch
 }
 
 // buildProtoSessionsBatch prepares sorted proto-sessions and cleanup requests from raw bucket data.
@@ -1001,33 +980,6 @@ func (o *Orchestrator) cleanupBucket(
 		}
 	}
 	return nil
-}
-
-// prefillNextBuckets runs as a background goroutine, serving as the async I/O worker for
-// processBucket's look-ahead pattern. It decouples bucket data fetching from processing,
-// allowing the timing wheel to hide storage latency during catch-up.
-func (o *Orchestrator) prefillNextBuckets() {
-	for {
-		select {
-		case <-o.ctx.Done():
-			logrus.Debugf("prefill next buckets: context done")
-			return
-		case requests := <-o.nextBucketRequests:
-			responses := o.backend.GetAllProtosessionsForBucket(o.ctx, requests)
-			for _, response := range responses {
-				if response.Err != nil {
-					logrus.Errorf("error prefilling next buckets: %v", response.Err)
-					time.Sleep(o.timingWheel.tickInterval)
-					continue
-				}
-			}
-			select {
-			case o.nextBucketResponses <- responses:
-			case <-o.ctx.Done():
-				return
-			}
-		}
-	}
 }
 
 func sortHitsByServerReceivedTime(hitsToSort []*hits.Hit) []*hits.Hit {
