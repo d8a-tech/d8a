@@ -1,0 +1,111 @@
+# Benchmarks a revision against the one before it. This workflow runs code from pull requests, so it
+# gets no secrets and only a read token; bench-publish.yml publishes what it measured.
+name: Benchmark
+
+# bench-publish.yml reads the pull request number of a comment from here.
+run-name: "Benchmark ${{ github.event_name == 'push' && 'master' || format('PR #{0}', github.event.issue.number || github.event.number) }}"
+
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/bench.yml'
+  pull_request:
+    types: [ labeled ]
+  issue_comment:
+    types: [ created ]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  bench:
+    name: Benchmark
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && github.event.label.name == '🪄 bench') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.body == '/bench')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # A newer request for the same pull request replaces the running one. Every master commit is kept.
+    concurrency:
+      group: bench-${{ github.event_name == 'push' && github.sha || github.event.issue.number || github.event.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Find the revisions
+        id: revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          ACTOR: ${{ github.event.sender.login }}
+          PR: ${{ github.event.issue.number || github.event.number }}
+          PUSHED: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            echo "head=$PUSHED" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
+          case "$permission" in
+            admin|write) ;;
+            *) echo "::error::Only people with write access can start benchmarks"; exit 1 ;;
+          esac
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > pr.json
+          fork=$(jq -r '.head.repo.full_name != .base.repo.full_name' pr.json)
+          # A comment runs in the context of master and could write to its caches; a label does not.
+          if [ "$EVENT" = issue_comment ] && [ "$fork" = true ]; then
+            echo "::error::Use the label to benchmark a pull request from a fork"
+            exit 1
+          fi
+          jq -r '"head=\(.head.sha)\nbase_ref=\(.base.ref)"' pr.json >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.revisions.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Build both revisions
+        id: build
+        env:
+          HEAD: ${{ steps.revisions.outputs.head }}
+          BASE_REF: ${{ steps.revisions.outputs.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            base=$(git merge-base "$HEAD" "origin/$BASE_REF")
+          else
+            base=$(git rev-parse "$HEAD^")
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          bin="$RUNNER_TEMP/bench" && mkdir -p "$bin"
+          go build -o "$bin/head" ./perflab/bench
+          # Both sides use the benchmark of the head, so only d8a itself differs.
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          rm -rf "$RUNNER_TEMP/base/perflab/bench"
+          mkdir -p "$RUNNER_TEMP/base/perflab"
+          cp -r perflab/bench "$RUNNER_TEMP/base/perflab/bench"
+          (cd "$RUNNER_TEMP/base" && go build -o "$bin/base" ./perflab/bench)
+
+      - name: Run
+        env:
+          HEAD: ${{ steps.revisions.outputs.head }}
+          BASE: ${{ steps.build.outputs.base }}
+        run: |
+          bin="$RUNNER_TEMP/bench"
+          "$bin/head" run --base "$bin/base" --head "$bin/head" --budget 6m --out result.json \
+            --base-sha "$BASE" --base-title "$(git log -1 --format=%s "$BASE")" \
+            --head-sha "$HEAD" --head-title "$(git log -1 --format=%s "$HEAD")" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-result
+          path: result.json
+          if-no-files-found: error
