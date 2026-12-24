@@ -79,3 +79,22 @@ func TestCBORDecoder_RoundTripHitPointerShape(t *testing.T) {
 	assert.Equal(t, original.Request.Method, decodedHit.Request.Method)
 	assert.Equal(t, original.Request.Body, decodedHit.Request.Body)
 }
+
+func TestCBORRoundTripKeepsTheAnnotationFlag(t *testing.T) {
+	for _, annotation := range []bool{true, false} {
+		// given
+		original := &hits.Hit{ID: "hit-1", Annotation: annotation, Request: &hits.ParsedRequest{}}
+
+		// when
+		var buf bytes.Buffer
+		_, err := CBOREncoder(&buf, original)
+		require.NoError(t, err)
+		var decoded *hits.Hit
+		require.NoError(t, CBORDecoder(bytes.NewReader(buf.Bytes()), &decoded))
+
+		// then
+		assert.Equal(t, annotation, decoded.Annotation)
+		copied := decoded.Copy()
+		assert.Equal(t, annotation, copied.Annotation)
+	}
+}

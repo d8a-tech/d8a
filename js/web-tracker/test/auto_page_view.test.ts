@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { installD8a } from "../src/install.ts";
-import { PROPERTY_ID, makeWindowMock, getD8a } from "./test-utils.ts";
+import { PROPERTY_ID, makeWindowMock, getD8a, tick } from "./test-utils.ts";
 
 function makeWindow() {
   return makeWindowMock({
@@ -11,7 +11,7 @@ function makeWindow() {
   });
 }
 
-test("config: send_page_view default triggers automatic page_view", () => {
+test("config: send_page_view default triggers automatic page_view", async () => {
   const w = makeWindow();
   installD8a({ windowRef: w });
   const d8a = getD8a(w);
@@ -21,12 +21,13 @@ test("config: send_page_view default triggers automatic page_view", () => {
     server_container_url: `https://tracker.example.test/d/c/${PROPERTY_ID}`,
   });
 
+  await tick();
   assert.equal(w.fetchCalls.length, 1);
   const u = new URL(w.fetchCalls[0].url);
   assert.equal(u.searchParams.get("en"), "page_view");
 });
 
-test("config: send_page_view=false disables automatic page_view", () => {
+test("config: send_page_view=false disables automatic page_view", async () => {
   const w = makeWindow();
   installD8a({ windowRef: w });
   const d8a = getD8a(w);
@@ -37,5 +38,6 @@ test("config: send_page_view=false disables automatic page_view", () => {
     send_page_view: false,
   });
 
+  await tick();
   assert.equal(w.fetchCalls.length, 0);
 });

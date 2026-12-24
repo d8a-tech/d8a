@@ -258,7 +258,7 @@ func TestEmptyTransformationsPreserveLegacyRawLog(t *testing.T) {
 			require.Len(t, raw.requests, 1)
 			assert.Equal(t, original, string(raw.requests[0].Body))
 			require.Len(t, queue.batch, 2)
-			assert.Equal(t, original, string(queue.batch[1].Request.Body))
+			assert.Empty(t, queue.batch[1].Request.Body) // batch hits carry an empty body
 		})
 	}
 }

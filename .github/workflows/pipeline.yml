@@ -90,3 +90,37 @@ jobs:
       - name: Test
         working-directory: js/${{ matrix.project }}
         run: npm test
+
+  web-tracker-e2e:
+    name: JS web-tracker (browser tests)
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: 'js/web-tracker/package-lock.json'
+
+      - name: Install dependencies
+        working-directory: js/web-tracker
+        run: npm ci
+
+      # Playwright's image has the browsers, for the version in package.json. The script builds
+      # first, so the tests run the current source.
+      - name: Browser tests
+        run: |
+          version=$(node -p "require('./js/web-tracker/package.json').devDependencies['@playwright/test']")
+          docker run --rm \
+            --ipc=host \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e CI=true \
+            -v "${{ github.workspace }}":/workspace \
+            -w /workspace/js/web-tracker \
+            "mcr.microsoft.com/playwright:v${version}-noble" \
+            npm run test:e2e

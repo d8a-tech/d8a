@@ -28,7 +28,7 @@ func Handler(
 	settingsRegistry properties.SettingsRegistry,
 	options ...OrchestratorOptionsFunc,
 ) func(_ map[string]string, h *hits.HitProcessingTask) *worker.Error {
-	orchestrator := NewOrchestrator(
+	return NewHandler(NewOrchestrator(
 		ctx,
 		backend,
 		tickerStateBackend,
@@ -36,14 +36,19 @@ func Handler(
 		requeuer,
 		settingsRegistry,
 		options...,
-	)
+	))
+}
+
+// NewHandler returns the task handler of an existing orchestrator, for callers that also need
+// the orchestrator itself (for example to Wait for it on shutdown).
+func NewHandler(orchestrator *Orchestrator) func(_ map[string]string, h *hits.HitProcessingTask) *worker.Error {
 	return func(md map[string]string, h *hits.HitProcessingTask) *worker.Error {
 		isPing, pingTimestamp := pings.IsTaskAPing(md)
 		if isPing {
 			orchestrator.timingWheel.UpdateTime(pingTimestamp)
 			return nil
 		}
-		err := orchestrator.processBatch(ctx, h.Hits)
+		err := orchestrator.processBatch(orchestrator.ctx, h.Hits)
 		if err != nil {
 			var errType worker.ErrorType
 			if err.IsRetryable() {

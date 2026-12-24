@@ -72,3 +72,23 @@ test("sendWithRetries: does not retry on 404", async () => {
   assert.equal(res.via, "fetch");
   assert.equal(res.status, 404);
 });
+
+test("sendWithRetries: a beacon reports whether the browser queued it", async () => {
+  for (const queued of [true, false]) {
+    // given
+    const w = {
+      navigator: { sendBeacon: () => queued },
+      fetch: async () => ({ status: 0 }),
+    };
+
+    // when
+    const res = await sendWithRetries({
+      url: "https://example.test/g/collect",
+      windowRef: w,
+      useBeacon: true,
+    });
+
+    // then
+    assert.deepEqual(res, { ok: queued, via: "beacon", queued });
+  }
+});

@@ -16,7 +16,9 @@ func (s *Server) storeRawLogs(original *hits.ParsedRequest, batch []*hits.Hit, n
 	}
 	request := original
 	if len(batch) > 0 {
-		request = batch[0].Request
+		// Hits of batches carry an empty body; the raw log keeps the original one.
+		request = batch[0].Request.Clone()
+		request.Body = original.Body
 	}
 	if err := s.rawLogStorage.Store(request); err != nil {
 		logrus.Errorf("failed to store raw log: %v", err)

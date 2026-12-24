@@ -110,6 +110,10 @@ const (
 	defaultReadTimeout    = 5 * time.Second
 	defaultWriteTimeout   = 10 * time.Second
 	defaultMaxConcurrency = 256 * 1024
+	// DefaultMaxHitsPerRequest is the default maximum number of hits in one request.
+	DefaultMaxHitsPerRequest = 2000
+	// DefaultMaxRequestBodyBytes is the default maximum request body size in bytes.
+	DefaultMaxRequestBodyBytes = 4096 * 1024
 )
 
 // Server holds all server-related dependencies and configuration
@@ -126,6 +130,8 @@ type Server struct {
 	readTimeout            time.Duration
 	writeTimeout           time.Duration
 	maxConcurrency         int
+	maxHitsPerRequest      int
+	maxRequestBody         int
 }
 
 func WithHost(host string) ServerOption {
@@ -164,6 +170,22 @@ func WithHitProcessingRule(rule HitProcessingRule) ServerOption {
 	}
 }
 
+// WithMaxHitsPerRequest sets the maximum number of hits one request may contain.
+// Requests with more hits are rejected with 413. Zero or less disables the check.
+func WithMaxHitsPerRequest(n int) ServerOption {
+	return func(s *Server) {
+		s.maxHitsPerRequest = n
+	}
+}
+
+// WithMaxRequestBodyBytes sets the maximum request body size in bytes. Larger
+// bodies are rejected with 413 by the HTTP server.
+func WithMaxRequestBodyBytes(n int) ServerOption {
+	return func(s *Server) {
+		s.maxRequestBody = n
+	}
+}
+
 type ServerOption func(*Server)
 
 // WithHitBatchProcessingRule sets the batch hook run after all per-hit processing.
@@ -190,13 +212,15 @@ func NewServer(
 		hitBatchProcessingRule: func(_ protocol.Protocol, _ *hits.ParsedRequest, batch []*hits.Hit) ([]*hits.Hit, bool, error) {
 			return batch, false, nil
 		},
-		validationRules: validationRules,
-		host:            "0.0.0.0",
-		port:            port,
-		proxyTrust:      noProxyTrust{},
-		readTimeout:     defaultReadTimeout,
-		writeTimeout:    defaultWriteTimeout,
-		maxConcurrency:  defaultMaxConcurrency,
+		validationRules:   validationRules,
+		host:              "0.0.0.0",
+		port:              port,
+		proxyTrust:        noProxyTrust{},
+		readTimeout:       defaultReadTimeout,
+		writeTimeout:      defaultWriteTimeout,
+		maxConcurrency:    defaultMaxConcurrency,
+		maxHitsPerRequest: DefaultMaxHitsPerRequest,
+		maxRequestBody:    DefaultMaxRequestBodyBytes,
 	}
 
 	for _, opt := range opts {
@@ -217,6 +241,11 @@ func (s *Server) handleRequest(
 	if err != nil {
 		logrus.WithError(err).Warn("failed to create hits from request")
 		var clientErr safeClientError
+		var tooLarge *requestTooLargeError
+		if errors.As(err, &tooLarge) {
+			ctx.Error(tooLarge.clientMessage(), fasthttp.StatusRequestEntityTooLarge)
+			return
+		}
 		if errors.As(err, &clientErr) {
 			ctx.Error(clientErr.clientMessage(), fasthttp.StatusBadRequest)
 			return
@@ -288,9 +317,17 @@ func (s *Server) createHits(ctx *fasthttp.RequestCtx, p protocol.Protocol) ([]*h
 		Body:               bodyCopy,
 	}
 
-	hits, err := p.Hits(ctx, request)
-	if err != nil {
-		return nil, err
+	hits := make([]*hits.Hit, 0, 1)
+	for hit, err := range p.Hits(ctx, request) {
+		if err != nil {
+			return nil, err
+		}
+		hits = append(hits, hit)
+		if s.maxHitsPerRequest > 0 && len(hits) > s.maxHitsPerRequest {
+			return nil, &requestTooLargeError{
+				message: fmt.Sprintf("Too many hits in request, maximum is %d", s.maxHitsPerRequest),
+			}
+		}
 	}
 
 	for _, hit := range hits {
@@ -324,7 +361,12 @@ func (s *Server) createHits(ctx *fasthttp.RequestCtx, p protocol.Protocol) ([]*h
 
 // Run starts the HTTP server and blocks until the context is cancelled or an error occurs
 func (s *Server) Run(ctx context.Context) error {
-	httpServer := &fasthttp.Server{
+	httpServer := s.newHTTPServer(ctx)
+	return s.serve(ctx, httpServer)
+}
+
+func (s *Server) newHTTPServer(ctx context.Context) *fasthttp.Server {
+	return &fasthttp.Server{
 		Handler:               s.setupRouter(ctx).Handler,
 		Logger:                newFastHTTPServerLogger(logrus.StandardLogger()),
 		Name:                  "Tracker API",
@@ -332,7 +374,11 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadTimeout:           s.readTimeout,
 		WriteTimeout:          s.writeTimeout,
 		Concurrency:           s.maxConcurrency,
+		MaxRequestBodySize:    s.maxRequestBody,
 	}
+}
+
+func (s *Server) serve(ctx context.Context, httpServer *fasthttp.Server) error {
 	// Create a channel to signal server shutdown
 	shutdownChan := make(chan struct{})
 	go func() { //nolint:gosec // shutdown must use a fresh context independent from request lifecycle

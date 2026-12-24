@@ -190,7 +190,7 @@ func Run(ctx context.Context, cancel context.CancelFunc, args []string) error { 
 			},
 			{
 				Name:   "server",
-				Usage:  "Start D8A server. Full configuration reference: https://docs.d8a.tech/articles/config",
+				Usage:  "Start D8A server. Full configuration reference: https://docs.d8a.tech/oss/config",
 				Before: applyModeOverridesBefore,
 				Flags:  getServerFlags(),
 				Action: func(_ context.Context, cmd *cli.Command) error {
@@ -507,6 +507,8 @@ func buildReceiverServer(
 			}},
 		)),
 		trustedProxiesOption(cmd.StringSlice(serverTrustedProxiesFlag.Name)),
+		receiver.WithMaxHitsPerRequest(cmd.Int(receiverMaxHitsPerRequestFlag.Name)),
+		receiver.WithMaxRequestBodyBytes(1024*cmd.Int(receiverMaxRequestKbytesFlag.Name)),
 	)
 }
 

@@ -37,6 +37,7 @@
     "build": "node scripts/build.mjs",
     "dev": "vite",
     "test": "tsx --test test/*.test.ts",
+    "test:e2e": "npm run build && playwright test",
     "typecheck": "tsc -p tsconfig.build.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "hash": "node scripts/hash.mjs",
     "types": "tsc -p tsconfig.build.json",
@@ -50,6 +51,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.66.0",
     "@types/node": "^26.4.0",
     "@typescript-eslint/eslint-plugin": "^8.30.0",
     "@typescript-eslint/parser": "^8.30.0",

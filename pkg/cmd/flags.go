@@ -65,6 +65,20 @@ var receiverMaxHitKbytesFlag *cli.IntFlag = &cli.IntFlag{
 	Value:   128,
 }
 
+var receiverMaxHitsPerRequestFlag *cli.IntFlag = &cli.IntFlag{
+	Name:    "receiver-max-hits-per-request",
+	Usage:   "Maximum number of hits (events) a single tracking request may contain, for example lines of a GA4 batch or entries of a Matomo bulk request. Requests with more hits are rejected with 413 Payload Too Large and nothing is stored.", //nolint:lll // it's a description
+	Sources: defaultSourceChain("RECEIVER_MAX_HITS_PER_REQUEST", "receiver.max_hits_per_request"),
+	Value:   2000,
+}
+
+var receiverMaxRequestKbytesFlag *cli.IntFlag = &cli.IntFlag{
+	Name:    "receiver-max-request-kbytes",
+	Usage:   "Maximum size of a tracking request body in kilobytes. Requests with a larger body are rejected with 413 Payload Too Large and nothing is stored.", //nolint:lll // it's a description
+	Sources: defaultSourceChain("RECEIVER_MAX_REQUEST_KBYTES", "receiver.max_request_kbytes"),
+	Value:   4096,
+}
+
 var sessionsTimeoutFlag *cli.DurationFlag = &cli.DurationFlag{
 	Name:    "sessions-timeout",
 	Usage:   "Maximum time period of inactivity after which a proto-session is considered expired and ready to be closed. The system uses a timing wheel to schedule session closures based on each hit's server received time plus this duration. After this period elapses without new hits, the proto-session is finalized and written to the warehouse as a completed session.", //nolint:lll // it's a description
@@ -177,6 +191,13 @@ var currencyRefreshIntervalFlag *cli.DurationFlag = &cli.DurationFlag{
 		6*time.Hour,
 	),
 	Value: 6 * time.Hour,
+}
+
+var currencyExtraSourceURLsFlag *cli.StringSliceFlag = &cli.StringSliceFlag{
+	Name: "currency-extra-source-urls",
+	Usage: "Extra currency-rate source base URLs, tried in order after the built-in mirrors fail. " +
+		"Each must serve {base}/{currency}.json in the currency-api format. Empty (default) adds no sources.", //nolint:lll // it's a description
+	Sources: defaultSourceChain("CURRENCY_EXTRA_SOURCE_URLS", "currency.extra_source_urls"),
 }
 
 var deviceDetectionProviderFlag *cli.StringFlag = &cli.StringFlag{
@@ -704,6 +725,8 @@ func getServerFlags() []cli.Flag {
 			receiverBatchSizeFlag,
 			receiverBatchTimeoutFlag,
 			receiverMaxHitKbytesFlag,
+			receiverMaxHitsPerRequestFlag,
+			receiverMaxRequestKbytesFlag,
 			receiverBatchingBackendFlag,
 			sessionsTimeoutFlag,
 			skipCatchUpFlag,
@@ -715,6 +738,7 @@ func getServerFlags() []cli.Flag {
 			dbipRefreshIntervalFlag,
 			currencyDestinationDirectoryFlag,
 			currencyRefreshIntervalFlag,
+			currencyExtraSourceURLsFlag,
 			deviceDetectionProviderFlag,
 			propertyIDFlag,
 			propertyNameFlag,

@@ -29,7 +29,6 @@ updates:
 
   - package-ecosystem: "npm"
     directories:
-      - "/docs"
       - "/js/ga4-duplicator"
       - "/js/web-tracker"
     schedule:

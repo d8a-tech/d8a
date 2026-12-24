@@ -14,7 +14,7 @@ import (
 // Every YAML example in the user docs must parse and compile, so the docs can't drift.
 func TestDocumentationExamplesCompile(t *testing.T) {
 	// given
-	content, err := os.ReadFile(filepath.Join("..", "..", "docs", "docs", "articles", "event-transformations.md"))
+	content, err := os.ReadFile(filepath.Join("..", "..", "docs", "event-transformations.md"))
 	require.NoError(t, err)
 	blocks := regexp.MustCompile("(?s)```yaml\n(.*?)```").FindAllStringSubmatch(string(content), -1)
 	require.Greater(t, len(blocks), 15)

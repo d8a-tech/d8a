@@ -3,6 +3,7 @@ package ga4
 import (
 	_ "embed"
 	"errors"
+	"iter"
 	"net/url"
 	"strings"
 
@@ -44,7 +45,7 @@ func (p *ga4Protocol) RequestParams() protocol.RequestParams {
 	}
 }
 
-func (p *ga4Protocol) Hits(reqCtx *fasthttp.RequestCtx, request *hits.ParsedRequest) ([]*hits.Hit, error) {
+func (p *ga4Protocol) Hits(reqCtx *fasthttp.RequestCtx, request *hits.ParsedRequest) iter.Seq2[*hits.Hit, error] {
 	origin := string(reqCtx.Request.Header.Peek("Origin"))
 	if origin != "" {
 		reqCtx.Response.Header.Set("Access-Control-Allow-Origin", origin)
@@ -57,45 +58,34 @@ func (p *ga4Protocol) Hits(reqCtx *fasthttp.RequestCtx, request *hits.ParsedRequ
 	reqCtx.Response.Header.Set("Access-Control-Allow-Headers", "Content-Type, X-Requested-With")
 	reqCtx.Response.Header.Set("Access-Control-Max-Age", "86400")
 
-	// Parse body into lines (each line represents a hit)
 	bodyStr := strings.TrimSpace(string(request.Body))
-	var bodyLines []string
-	if bodyStr != "" {
-		bodyLines = strings.Split(bodyStr, "\n")
-	}
 
 	ctx := &protocol.RequestContext{
 		FastHttp: reqCtx,
 		Parsed:   request,
 	}
 
-	// If no body lines, create one hit with just query parameters
-	if len(bodyLines) == 0 {
-		hit, err := p.createHitFromQueryParams(ctx, request.Body)
-		if err != nil {
-			return nil, err
+	return func(yield func(*hits.Hit, error) bool) {
+		// If no body lines, create one hit with just query parameters
+		if bodyStr == "" {
+			hit, err := p.createHitFromQueryParams(ctx, request.Body)
+			yield(hit, err)
+			return
 		}
-		return []*hits.Hit{hit}, nil
+
+		// Create a hit for each non-empty line in the body
+		for line := range strings.SplitSeq(bodyStr, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue // Skip empty lines
+			}
+
+			hit, err := p.createHitFromLine(ctx, line, request.Body)
+			if !yield(hit, err) || err != nil {
+				return
+			}
+		}
 	}
-
-	// Pre-allocate slice with expected capacity
-	theHits := make([]*hits.Hit, 0, len(bodyLines))
-
-	// Create a hit for each line in the body
-	for _, line := range bodyLines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue // Skip empty lines
-		}
-
-		hit, err := p.createHitFromLine(ctx, line, request.Body)
-		if err != nil {
-			return nil, err
-		}
-		theHits = append(theHits, hit)
-	}
-
-	return theHits, nil
 }
 
 // createHitBase creates a hit with common fields populated from the request
@@ -157,6 +147,8 @@ func (p *ga4Protocol) createHitFromLine(ctx *protocol.RequestContext, line strin
 	// Create a temporary request with merged parameters for extracting common fields
 	requestCopy := ctx.Parsed.Clone()
 	requestCopy.QueryParams = mergedParams
+	// The full body is kept in the raw log only; batched hits must not each carry it.
+	requestCopy.Body = []byte{}
 
 	ctxCopy := &protocol.RequestContext{
 		FastHttp: ctx.FastHttp,

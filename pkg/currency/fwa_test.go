@@ -6,8 +6,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -321,6 +324,18 @@ func TestAPIDownloader_Download_ArrayDriven(t *testing.T) {
 			},
 		},
 		{
+			name:  "returns error when every endpoint fails",
+			bases: []string{"USD"},
+			responses: map[string]struct {
+				status int
+				body   string
+			}{
+				jsURL("usd"): {status: 500, body: ""},
+				cfURL("usd"): {status: 500, body: ""},
+			},
+			expectErr: true,
+		},
+		{
 			name:  "returns error on malformed payload",
 			bases: []string{"USD"},
 			responses: map[string]struct {
@@ -360,4 +375,81 @@ func TestAPIDownloader_Download_ArrayDriven(t *testing.T) {
 			assert.Equal(t, tt.expectRates, snapshot.Rates)
 		})
 	}
+}
+
+func TestAPIDownloader_FetchRates_TriesEndpointsInOrder(t *testing.T) {
+	// given
+	var requested []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = append(requested, r.Header.Get("X-Original-URL"))
+		if strings.HasPrefix(r.Header.Get("X-Original-URL"), cloudflareBase) {
+			_, _ = w.Write([]byte(`{"date":"2026-10-30","eur":{"usd":1.12}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	serverURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	downloader := &apiDownloader{
+		httpClient: newMockClient(func(r *http.Request) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.Header.Set("X-Original-URL", r.URL.String())
+			r.URL.Scheme = serverURL.Scheme
+			r.URL.Host = serverURL.Host
+			return http.DefaultTransport.RoundTrip(r)
+		}),
+		bases: []string{"EUR"},
+	}
+
+	// when
+	rates, err := downloader.fetchRates(context.Background(), "eur")
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"usd": 1.12}, rates)
+	assert.Equal(t, []string{
+		"https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/eur.json",
+		"https://latest.currency-api.pages.dev/v1/currencies/eur.json",
+	}, requested)
+}
+
+func TestAPIDownloader_FetchRates_TriesExtraSourcesAfterMirrors(t *testing.T) {
+	// given
+	var requested []string
+	converter, err := NewFWAConverter(
+		[]string{"USD"},
+		WithStore(NewFileStore(t.TempDir())),
+		WithExtraSourceURLs([]string{
+			" https://extra-one.example/v1/currencies/ ",
+			"",
+			"https://extra-two.example/v1/currencies",
+		}),
+	)
+	require.NoError(t, err)
+	fwa, ok := converter.(*FWAConverter)
+	require.True(t, ok)
+	downloader, ok := fwa.downloader.(*apiDownloader)
+	require.True(t, ok)
+	downloader.httpClient = newMockClient(func(r *http.Request) (*http.Response, error) {
+		requested = append(requested, r.URL.String())
+		if r.URL.String() == "https://extra-two.example/v1/currencies/usd.json" {
+			return httpJSON(200, `{"usd":{"eur":0.9}}`), nil
+		}
+		return httpJSON(503, ""), nil
+	})
+
+	// when
+	snapshot, err := downloader.Download(context.Background())
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, map[string]map[string]float64{"usd": {"eur": 0.9}}, snapshot.Rates)
+	assert.Equal(t, []string{
+		jsDelivrBase + "/usd.json",
+		cloudflareBase + "/usd.json",
+		"https://extra-one.example/v1/currencies/usd.json",
+		"https://extra-two.example/v1/currencies/usd.json",
+	}, requested)
 }

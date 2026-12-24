@@ -28,11 +28,9 @@ type Orchestrator struct {
 	evictionStrategy                EvictionStrategy
 	identifierIsolationGuardFactory IdentifierIsolationGuardFactory
 
-	nextBucketRequests  chan []*GetAllProtosessionsForBucketRequest
-	nextBucketResponses chan []*GetAllProtosessionsForBucketResponse
-	lastFailedResponses chan []*GetAllProtosessionsForBucketResponse
-
-	processBucketAlreadyRan bool
+	// bucketFetches are the fetches whose data was not used up yet, by bucket: the one being
+	// processed and the next one. Only the timing wheel loop uses the map.
+	bucketFetches map[int64]*bucketFetch
 
 	processBatchHist     metric.Float64Histogram
 	conflictCheckHist    metric.Float64Histogram
@@ -51,6 +49,9 @@ type Orchestrator struct {
 
 	protoSessionsHitsLogMu    sync.Mutex
 	protoSessionsHitsLogCount int64
+
+	// backendWorkers tracks the goroutines besides the timing wheel loop that use the backend.
+	backendWorkers sync.WaitGroup
 }
 
 var (
@@ -155,10 +156,7 @@ func NewOrchestrator(
 		settingsRegistry:                settingsRegistry,
 		evictionStrategy:                RewriteIDAndUpdateInPlaceStrategy,
 		identifierIsolationGuardFactory: NewDefaultIdentifierIsolationGuardFactory(),
-		processBucketAlreadyRan:         false,
-		nextBucketRequests:              make(chan []*GetAllProtosessionsForBucketRequest),
-		nextBucketResponses:             make(chan []*GetAllProtosessionsForBucketResponse),
-		lastFailedResponses:             make(chan []*GetAllProtosessionsForBucketResponse, 1),
+		bucketFetches:                   make(map[int64]*bucketFetch),
 
 		// metrics
 		processBatchHist:     processBatchHist,
@@ -182,10 +180,17 @@ func NewOrchestrator(
 	for _, option := range options {
 		option(o)
 	}
-	go o.timingWheel.Start(ctx)
-	go o.prefillNextBuckets()
+	o.timingWheel.Start(ctx)
 	go o.logProtoSessionsHitsEveryMinute(ctx)
 	return o
+}
+
+// Wait blocks until the orchestrator's goroutines that use the backend have exited, after its
+// context was cancelled: the timing wheel loop (including a bucket being closed) and the bucket
+// fetches. Call it before closing the backend's storage.
+func (o *Orchestrator) Wait() {
+	<-o.timingWheel.stopped
+	o.backendWorkers.Wait()
 }
 
 type OrchestratorOptionsFunc func(*Orchestrator)
@@ -213,6 +218,10 @@ func WithSkipCatchUpOnStartup(skip bool) OrchestratorOptionsFunc {
 	}
 }
 
+func (o *Orchestrator) recordProcessBatch(ctx context.Context, start time.Time) {
+	o.processBatchHist.Record(ctx, time.Since(start).Seconds())
+}
+
 func (o *Orchestrator) processBatch(
 	ctx context.Context,
 	hitsBatch []*hits.Hit,
@@ -226,14 +235,21 @@ func (o *Orchestrator) processBatch(
 	// All of the above will be described below, let's go!
 	o.addProtoSessionsHitsForLog(len(hitsBatch))
 	logrus.Debugf("appending to proto-sessions hits batch of size `%d`", len(hitsBatch))
-	processBatchStart := time.Now()
-	defer func() {
-		o.processBatchHist.Record(ctx, time.Since(processBatchStart).Seconds())
-	}()
+	defer o.recordProcessBatch(ctx, time.Now())
 
 	if len(hitsBatch) == 0 {
 		return nil
 	}
+
+	// Annotation hits (hits.Hit.Annotation) only enrich sessions that are already open. They take
+	// none of the steps below - no identifier registration, eviction, bucket mark or timing wheel
+	// update - and are attached in the same HandleBatch transaction as the ordinary hits, after
+	// them, so they can join a session created in this very batch. See annotationAppends.
+	hitsBatch, annotations := partitionAnnotations(hitsBatch)
+	if len(hitsBatch) == 0 {
+		return o.attachAnnotationsOnly(ctx, annotations)
+	}
+
 	// At this point, batch can contain hits from different properties, so we prepare a
 	// settings registry, that will help us determine some metadata about the hits, for example
 	// how long does the session for this hit should last.
@@ -263,7 +279,7 @@ func (o *Orchestrator) processBatch(
 	// Now we have a list of hits, that are not being processed by the timing wheel yet.
 	// We need to check if they have identifier conflicts with other sessions.
 	// The BatchingIOBackend interface allows efficient batching of I/O operations for this orchestrator.
-	conflicts, err := o.checkIdentifierConflicts(ctx, newBatch, batchSettingsRegistry)
+	conflicts, incomingKeys, err := o.checkIdentifierConflicts(ctx, newBatch, batchSettingsRegistry)
 	if err != nil {
 		return err
 	}
@@ -273,13 +289,19 @@ func (o *Orchestrator) processBatch(
 	// and continues normal processing. The `EvictWholeProtosessionStrategy` evicts the entire proto-session
 	// and re-queues it (it's usable when we have for example partitioning and are not sure if the conflicting
 	// session is on the same partition or not). In OSS, we only use `RewriteIDAndUpdateInPlaceStrategy`.
-	hitsToBeSaved, protosessionsForEviction, evictionCount := o.applyEvictionStrategy(newBatch, conflicts)
+	hitsToBeSaved, ownersForEviction, evictionCount := o.applyEvictionStrategy(newBatch, conflicts, incomingKeys)
 	if evictionCount > 0 {
 		o.evictionsCounter.Add(ctx, evictionCount)
 	}
 
 	// Compute and cache isolated client IDs in metadata
 	if err := o.computeAndCacheIsolatedClientIDs(hitsToBeSaved, batchSettingsRegistry); err != nil {
+		return err
+	}
+	// Evicted proto-sessions are addressed by their isolated storage ID: one raw owner can stand for
+	// sessions in several properties.
+	protosessionsForEviction, err := o.isolateEvictionTargets(ownersForEviction, batchSettingsRegistry)
+	if err != nil {
 		return err
 	}
 
@@ -300,17 +322,31 @@ func (o *Orchestrator) processBatch(
 		return NewErrorCausingTaskRetry(err)
 	}
 
-	// Execute the batch: append hits, fetch evicted proto-session hits, mark buckets.
+	// Annotations resolve their owners after the ordinary hits registered their identifiers, and
+	// attach in the same transaction.
+	attachReqs, droppedAnnotations, err := o.annotationAppends(ctx, annotations)
+	if err != nil {
+		return err
+	}
+
+	// Execute the batch: append hits, mark buckets, attach annotations, fetch evicted proto-session hits.
 	handleBatchStart := time.Now()
-	appendResps, getEvictedResps, markResps := o.backend.HandleBatch(ctx, appendReqs, getEvictedReqs, markReqs)
+	appendResps, getEvictedResps, markResps := o.backend.HandleBatch(
+		ctx, append(appendReqs, attachReqs...), getEvictedReqs, markReqs,
+	)
 	o.handleBatchHist.Record(ctx, time.Since(handleBatchStart).Seconds())
 	if err := o.checkHandleBatchResponses(appendResps, markResps); err != nil {
 		return err
 	}
+	countAnnotations(ctx, appendResps[len(appendReqs):], droppedAnnotations)
+	// Hits that can never be stored are dropped with their metadata, so the task does not retry forever.
+	for _, hit := range droppedByBackend(appendResps) {
+		hitsToDrop[hits.ClientID("dropped:"+hit.ID)] = hit
+	}
 
 	// Collect all hits from evicted proto-sessions (both new hits and existing ones fetched from storage)
 	// and re-queue them so they can be processed again with correct AuthoritativeClientID.
-	if err := o.processEvictedProtosessions(ctx, getEvictedResps, protosessionsForEviction); err != nil {
+	if err := o.processEvictedProtosessions(ctx, getEvictedReqs, getEvictedResps, protosessionsForEviction); err != nil {
 		return err
 	}
 
@@ -329,6 +365,24 @@ func (o *Orchestrator) processBatch(
 		o.timingWheel.UpdateTime(newBatch[len(newBatch)-1].MustParsedRequest().ServerReceivedTime)
 		o.hitsReceivedCounter.Add(ctx, int64(len(newBatch)))
 	}
+	return nil
+}
+
+// attachAnnotationsOnly attaches a batch that has only annotations.
+func (o *Orchestrator) attachAnnotationsOnly(ctx context.Context, annotations []*hits.Hit) ProtosessionError {
+	attachReqs, dropped, err := o.annotationAppends(ctx, annotations)
+	if err != nil {
+		return err
+	}
+	if len(attachReqs) == 0 {
+		annotationsDroppedCounter.Add(ctx, dropped)
+		return nil
+	}
+	appendResps, _, _ := o.backend.HandleBatch(ctx, attachReqs, nil, nil)
+	if err := o.checkHandleBatchResponses(appendResps, nil); err != nil {
+		return err
+	}
+	countAnnotations(ctx, appendResps, dropped)
 	return nil
 }
 
@@ -475,12 +529,19 @@ func (o *Orchestrator) seedOutdatedHits(
 }
 
 // checkIdentifierConflicts queries the backend for identifier conflicts across all hits in the batch.
+// Conflicts are keyed by the property-isolated identity of the incoming hit (returned per hit), so
+// a conflict in one property never applies to the same raw client ID in another.
 func (o *Orchestrator) checkIdentifierConflicts(
 	ctx context.Context,
 	newBatch []*hits.Hit,
 	registry properties.SettingsRegistry,
-) (map[hits.ClientID]*IdentifierConflictResponse, ProtosessionError) {
+) (
+	conflicts map[hits.ClientID]*IdentifierConflictResponse,
+	incomingKeys map[*hits.Hit]hits.ClientID,
+	err ProtosessionError,
+) {
 	var requests []*IdentifierConflictRequest
+	incomingKeys = make(map[*hits.Hit]hits.ClientID, len(newBatch))
 	for _, hit := range newBatch {
 		settings, err := registry.GetByPropertyID(hit.PropertyID)
 		if err != nil {
@@ -490,8 +551,9 @@ func (o *Orchestrator) checkIdentifierConflicts(
 				continue
 			}
 			// Possibly a problem with the registry, let's retry.
-			return nil, NewErrorCausingTaskRetry(err)
+			return nil, nil, NewErrorCausingTaskRetry(err)
 		}
+		incomingKeys[hit] = o.identifierIsolationGuardFactory.New(settings).IsolatedClientID(hit)
 		requests = append(requests, GetConflictCheckRequests(hit, settings)...)
 	}
 
@@ -499,26 +561,35 @@ func (o *Orchestrator) checkIdentifierConflicts(
 	results := o.backend.GetIdentifierConflicts(ctx, requests)
 	o.conflictCheckHist.Record(ctx, time.Since(conflictCheckStart).Seconds())
 
-	conflicts := make(map[hits.ClientID]*IdentifierConflictResponse)
+	// A failed lookup means the owner is unknown, not that there is no conflict: retry.
 	for _, result := range results {
-		if result.HasConflict {
-			conflicts[result.Request.Hit.AuthoritativeClientID] = result
+		if result.Err != nil {
+			return nil, nil, NewErrorCausingTaskRetry(result.Err)
 		}
 	}
-	return conflicts, nil
+	conflicts = make(map[hits.ClientID]*IdentifierConflictResponse)
+	for _, result := range results {
+		if result.HasConflict {
+			conflicts[incomingKeys[result.Request.Hit]] = result
+		}
+	}
+	return conflicts, incomingKeys, nil
 }
 
-// applyEvictionStrategy separates hits into those to save and those requiring eviction.
+// applyEvictionStrategy separates hits into those to save and those requiring eviction. The
+// returned eviction targets are keyed by raw owner (see isolateEvictionTargets).
 func (o *Orchestrator) applyEvictionStrategy(
 	newBatch []*hits.Hit,
 	conflicts map[hits.ClientID]*IdentifierConflictResponse,
+	incomingKeys map[*hits.Hit]hits.ClientID,
 ) (hitsToBeSaved []*hits.Hit, protosessionsForEviction map[hits.ClientID][]*hits.Hit, evictionCount int64) {
 	protosessionsForEviction = make(map[hits.ClientID][]*hits.Hit)
 	hitsToBeSaved = make([]*hits.Hit, 0)
 	evictionCount = 0
 
 	for _, hit := range newBatch {
-		if conflict, ok := conflicts[hit.AuthoritativeClientID]; ok {
+		key, known := incomingKeys[hit]
+		if conflict, ok := conflicts[key]; known && ok {
 			o.evictionStrategy(hit, conflict, &hitsToBeSaved, protosessionsForEviction)
 			evictionCount++
 		} else {
@@ -526,6 +597,32 @@ func (o *Orchestrator) applyEvictionStrategy(
 		}
 	}
 	return hitsToBeSaved, protosessionsForEviction, evictionCount
+}
+
+// isolateEvictionTargets regroups the eviction strategy's targets (keyed by raw owner) by the
+// isolated storage ID of each evicted proto-session, computed from each rewritten hit and its
+// property. Hits keep their raw AuthoritativeClientID for routing.
+func (o *Orchestrator) isolateEvictionTargets(
+	byOwner map[hits.ClientID][]*hits.Hit,
+	registry properties.SettingsRegistry,
+) (map[hits.ClientID][]*hits.Hit, ProtosessionError) {
+	byStorageID := make(map[hits.ClientID][]*hits.Hit, len(byOwner))
+	for _, ownerHits := range byOwner {
+		for _, hit := range ownerHits {
+			settings, err := registry.GetByPropertyID(hit.PropertyID)
+			if err != nil {
+				var notFoundError *properties.NotFoundError
+				if errors.As(err, &notFoundError) {
+					logrus.Warnf("property %q not found, skipping hit", hit.PropertyID)
+					continue
+				}
+				return nil, NewErrorCausingTaskRetry(err)
+			}
+			storageID := o.identifierIsolationGuardFactory.New(settings).IsolatedClientID(hit)
+			byStorageID[storageID] = append(byStorageID[storageID], hit)
+		}
+	}
+	return byStorageID, nil
 }
 
 // buildSaveRequests creates backend requests for appending hits and marking bucket closings.
@@ -565,8 +662,8 @@ func (o *Orchestrator) buildSaveRequests(
 	}
 
 	getEvictedReqs := make([]*GetProtoSessionHitsRequest, 0, len(protosessionsForEviction))
-	for clientID := range protosessionsForEviction {
-		getEvictedReqs = append(getEvictedReqs, NewGetProtoSessionHitsRequest(clientID))
+	for storageID := range protosessionsForEviction {
+		getEvictedReqs = append(getEvictedReqs, NewGetProtoSessionHitsRequest(storageID))
 	}
 
 	return appendReqs, markReqs, getEvictedReqs, nil
@@ -590,21 +687,32 @@ func (o *Orchestrator) checkHandleBatchResponses(
 	return nil
 }
 
-// processEvictedProtosessions collects hits from evicted proto-sessions and re-queues them.
+// droppedByBackend returns the hits the backend dropped, logging each.
+func droppedByBackend(appendResps []*AppendHitsToProtoSessionResponse) []*hits.Hit {
+	var dropped []*hits.Hit
+	for _, response := range appendResps {
+		for _, hit := range response.DroppedHits {
+			logrus.Errorf("dropped hit %s of property %q: it cannot be stored", hit.ID, hit.PropertyID)
+			dropped = append(dropped, hit)
+		}
+	}
+	return dropped
+}
+
+// processEvictedProtosessions collects hits from evicted proto-sessions (keyed by isolated storage
+// ID) and re-queues them, with their annotations.
 func (o *Orchestrator) processEvictedProtosessions(
 	ctx context.Context,
+	getReqs []*GetProtoSessionHitsRequest,
 	getResps []*GetProtoSessionHitsResponse,
 	protosessionsForEviction map[hits.ClientID][]*hits.Hit,
 ) ProtosessionError {
-	for _, response := range getResps {
+	for i, response := range getResps {
 		if response.Err != nil {
 			return NewErrorCausingTaskRetry(response.Err)
 		}
-		for _, hit := range response.Hits {
-			protosessionsForEviction[hit.AuthoritativeClientID] = append(
-				protosessionsForEviction[hit.AuthoritativeClientID], hit,
-			)
-		}
+		storageID := getReqs[i].ProtoSessionID
+		protosessionsForEviction[storageID] = append(protosessionsForEviction[storageID], response.Hits...)
 	}
 
 	allHitsToBeRequeued := make([]*hits.Hit, 0)
@@ -686,32 +794,23 @@ func (o *Orchestrator) processBucket(
 
 	o.recordAndWarnLag(ctx, bucketNumber)
 
-	// Look-ahead prefetch: while processing bucket N, we fetch bucket N+1 in the background.
-	// The prefillNextBuckets goroutine handles these requests asynchronously.
-	// On first run, we bootstrap by requesting the current bucket synchronously.
-	// Fire off the prefetch for next bucket - by the time we finish processing current bucket,
-	// next bucket's data will likely be ready, hiding I/O latency during catch-up scenarios.
-	o.triggerBucketPrefetch(bucketNumber)
+	// Look-ahead prefetch: while processing bucket N, we fetch bucket N+1 in the background. By the
+	// time we finish the current bucket, the next one's data will likely be ready, hiding I/O latency
+	// during catch-up scenarios.
+	current := o.fetchBucket(bucketNumber)
+	o.fetchBucket(bucketNumber + 1)
 
 	getProtosessionsStart := time.Now()
-	// This blocks until the prefetch worker delivers the data (either freshly fetched
-	// or already waiting from the previous iteration's look-ahead).
-	var responses []*GetAllProtosessionsForBucketResponse
 	select {
-	case responses = <-o.lastFailedResponses:
-	default:
-		responses = <-o.nextBucketResponses
+	case <-current.done:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-
 	o.getProtosessionsHist.Record(ctx, time.Since(getProtosessionsStart).Seconds())
 
-	// The batch contains data from single bucket anyway
-	if len(responses) == 0 {
-		return nil
-	}
-
-	response := responses[0]
+	response := current.response
 	if response.Err != nil {
+		delete(o.bucketFetches, bucketNumber) // the retry fetches it again
 		return response.Err
 	}
 
@@ -722,25 +821,27 @@ func (o *Orchestrator) processBucket(
 		response.ProtoSessions,
 	)
 	if err != nil {
-		o.lastFailedResponses <- responses
 		return err
 	}
+
+	// The annotations read in the same snapshot travel with their hits to the Closer. A retry
+	// reuses this fetch, so it gets the same annotations.
+	protoSessionsBatch = appendSnapshotAnnotations(protoSessionsBatch, response.Annotations)
 
 	// This is the moment proto-sessions become actual sessions. The Closer is responsible for
 	// computing session-level aggregates from hits and publishing them to the warehouse.
 	// After this point, the session data is persisted and proto-session state can be discarded.
 	if err := o.closeBatch(ctx, protoSessionsBatch, totalHits); err != nil {
-		o.lastFailedResponses <- responses
 		return err
 	}
 
 	// Cleanup phase: now that sessions are persisted, we remove all transient proto-session state.
 	// This includes the hit data, identifier conflict metadata, and the bucket registration itself.
 	if err := o.cleanupBucket(ctx, bucketNumber, removeHitReqs, removeMetadataReqs); err != nil {
-		o.lastFailedResponses <- responses
 		return err
 	}
 
+	delete(o.bucketFetches, bucketNumber)
 	return nil
 }
 
@@ -756,19 +857,30 @@ func (o *Orchestrator) recordAndWarnLag(ctx context.Context, bucketNumber int64)
 	o.processingLagGauge.Record(ctx, lag.Seconds())
 }
 
-// triggerBucketPrefetch handles the look-ahead prefetch pattern for bucket data.
-func (o *Orchestrator) triggerBucketPrefetch(bucketNumber int64) {
-	if !o.processBucketAlreadyRan {
-		o.processBucketAlreadyRan = true
-		o.nextBucketRequests <- []*GetAllProtosessionsForBucketRequest{
-			NewGetAllProtosessionsForBucketRequest(bucketNumber),
-		}
+// bucketFetch is a read of one bucket's proto-sessions. The response is set once done is closed.
+type bucketFetch struct {
+	done     chan struct{}
+	response *GetAllProtosessionsForBucketResponse
+}
+
+// fetchBucket returns the bucket's fetch, starting it in the background unless it already runs or
+// its data was kept. Data is always looked up by bucket: closing one bucket's proto-sessions while
+// removing another bucket would leave the other's open forever.
+func (o *Orchestrator) fetchBucket(bucketNumber int64) *bucketFetch {
+	if fetch, ok := o.bucketFetches[bucketNumber]; ok {
+		return fetch
 	}
+	fetch := &bucketFetch{done: make(chan struct{})}
+	o.bucketFetches[bucketNumber] = fetch
+	o.backendWorkers.Add(1)
 	go func() {
-		o.nextBucketRequests <- []*GetAllProtosessionsForBucketRequest{
-			NewGetAllProtosessionsForBucketRequest(bucketNumber + 1),
-		}
+		defer o.backendWorkers.Done()
+		defer close(fetch.done)
+		fetch.response = o.backend.GetAllProtosessionsForBucket(o.ctx, []*GetAllProtosessionsForBucketRequest{
+			NewGetAllProtosessionsForBucketRequest(bucketNumber),
+		})[0]
 	}()
+	return fetch
 }
 
 // buildProtoSessionsBatch prepares sorted proto-sessions and cleanup requests from raw bucket data.
@@ -868,29 +980,6 @@ func (o *Orchestrator) cleanupBucket(
 		}
 	}
 	return nil
-}
-
-// prefillNextBuckets runs as a background goroutine, serving as the async I/O worker for
-// processBucket's look-ahead pattern. It decouples bucket data fetching from processing,
-// allowing the timing wheel to hide storage latency during catch-up.
-func (o *Orchestrator) prefillNextBuckets() {
-	for {
-		select {
-		case <-o.ctx.Done():
-			logrus.Debugf("prefill next buckets: context done")
-			return
-		case requests := <-o.nextBucketRequests:
-			responses := o.backend.GetAllProtosessionsForBucket(o.ctx, requests)
-			for _, response := range responses {
-				if response.Err != nil {
-					logrus.Errorf("error prefilling next buckets: %v", response.Err)
-					time.Sleep(o.timingWheel.tickInterval)
-					continue
-				}
-			}
-			o.nextBucketResponses <- responses
-		}
-	}
 }
 
 func sortHitsByServerReceivedTime(hitsToSort []*hits.Hit) []*hits.Hit {

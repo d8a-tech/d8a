@@ -32,6 +32,8 @@ export type RuntimeState = {
   // Multi-property support
   propertyIds: string[];
   propertyConfigs: Record<string, PropertyConfig>;
+  /** Each property's config after its first `config` call, for the event about the page load. */
+  firstConfigs: Record<string, PropertyConfig>;
   primaryPropertyId: string;
 
   // Consent
@@ -60,6 +62,8 @@ export type RuntimeState = {
   events: RuntimeEvent[];
 
   __onEvent: null | ((name: string, params: Record<string, unknown>) => void);
+  /** Events `config` sends by itself; they wait for the current code to finish. */
+  __onAutoEvent: null | ((name: string, params: Record<string, unknown>) => void);
   __onConfig: null | ((propertyId: string, patchCfg: Record<string, unknown>) => void);
   __onSet: null | ((args: SetCommandArgs) => void);
 
@@ -86,6 +90,8 @@ export type RuntimeState = {
   __lastEffectiveAnalyticsStorage: ConsentValue | undefined;
   __consentPingInitScheduled?: boolean;
   __consentPingInitDone?: boolean;
+  // Extension hooks notified when the effective analytics_storage changes (see consent_hook.ts).
+  __analyticsStorageListeners?: Array<(value: ConsentValue | undefined) => void>;
 };
 
 // Minimal "browser-like" surface used by runtime modules and tests.

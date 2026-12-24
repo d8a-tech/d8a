@@ -2,6 +2,7 @@
 package properties
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 
@@ -18,13 +19,53 @@ const (
 	FilterTypeAllow FilterType = "allow"
 )
 
+// FilterTarget is the unit a filter condition keeps or drops.
+type FilterTarget string
+
+const (
+	// FilterTargetEvent evaluates individual events before session columns are written.
+	// It is the default when no target is set.
+	FilterTargetEvent FilterTarget = "event"
+	// FilterTargetSession evaluates finalized sessions after their session columns are
+	// written and keeps or drops each session with all its events.
+	FilterTargetSession FilterTarget = "session"
+)
+
 // ConditionConfig defines a single filter condition.
 type ConditionConfig struct {
-	Name string     `yaml:"name"`
-	Type FilterType `yaml:"type"`
+	Name   string       `yaml:"name"`
+	Type   FilterType   `yaml:"type"`
+	Target FilterTarget `yaml:"target"`
 	// TestMode when true sets metadata only instead of excluding events
-	TestMode   bool   `yaml:"test_mode"`
+	TestMode   bool   `yaml:"test_mode" json:"test_mode"`
 	Expression string `yaml:"expression"`
+}
+
+// UnmarshalJSON also accepts TestMode, the original inline JSON spelling.
+func (c *ConditionConfig) UnmarshalJSON(data []byte) error {
+	type condition ConditionConfig
+	input := struct {
+		*condition
+		TestMode  *bool `json:"TestMode"`
+		Canonical *bool `json:"test_mode"`
+	}{condition: (*condition)(c)}
+	if err := json.Unmarshal(data, &input); err != nil {
+		return err
+	}
+	if input.Canonical != nil {
+		c.TestMode = *input.Canonical
+	} else if input.TestMode != nil {
+		c.TestMode = *input.TestMode
+	}
+	return nil
+}
+
+// EffectiveTarget returns the condition's target, treating an empty target as event.
+func (c ConditionConfig) EffectiveTarget() FilterTarget {
+	if c.Target == "" {
+		return FilterTargetEvent
+	}
+	return c.Target
 }
 
 // FiltersConfig defines the complete filters configuration.
