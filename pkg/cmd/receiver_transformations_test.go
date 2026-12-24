@@ -65,7 +65,7 @@ transformations:
 		&cli.IntFlag{Name: receiverMaxHitKbytesFlag.Name, Value: 1024},
 	)
 	app := &cli.Command{Name: "d8a-test", Flags: flags, Action: func(ctx context.Context, cmd *cli.Command) error {
-		server := buildReceiverServer(cmd, queue, nil, geo)
+		server := buildReceiverServer(cmd, queue, nil, geo) //nolint:contextcheck // metrics use a background context
 		serverCtx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() { done <- server.Run(serverCtx) }()

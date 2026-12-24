@@ -273,7 +273,7 @@ func Run(ctx context.Context, cancel context.CancelFunc, args []string) error { 
 					}()
 
 					// Start server and handle its error
-					server := buildReceiverServer(cmd, serverStorage, converter, geoProvider)
+					server := buildReceiverServer(cmd, serverStorage, converter, geoProvider) //nolint:contextcheck,lll // background metrics ctx
 					serverErr := server.Run(ctx)
 					if serverErr != nil {
 						logrus.Errorf("server error: %v", serverErr)
@@ -335,7 +335,7 @@ func Run(ctx context.Context, cancel context.CancelFunc, args []string) error { 
 						return err
 					}
 					defer cleanupReceiverStorage()
-					server := buildReceiverServer(cmd, serverStorage, converter, geoProvider)
+					server := buildReceiverServer(cmd, serverStorage, converter, geoProvider) //nolint:contextcheck,lll // background metrics ctx
 					return server.Run(ctx)
 				},
 			},
