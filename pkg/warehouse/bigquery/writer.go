@@ -215,13 +215,18 @@ var safeMessageTemplates = []struct {
 		func([]string) string { return "Too many errors encountered" },
 	},
 	{
-		regexp.MustCompile(`^Error while reading data, error message: JSON table encountered too many errors, giving up\. Rows: \d+; errors: \d+\. Please look into the errors\[\] collection for more details\.?$`),
+		regexp.MustCompile(
+			`^Error while reading data, error message: JSON table encountered too many errors, giving up\. ` +
+				`Rows: \d+; errors: \d+\. Please look into the errors\[\] collection for more details\.?$`,
+		),
 		func([]string) string {
 			return "JSON table encountered too many errors, giving up; see the job's errors[] collection"
 		},
 	},
 	{
-		regexp.MustCompile(`^(?:Error while reading data, error message: )?JSON parsing error in row starting at position \d+(?:\b.*)?$`),
+		regexp.MustCompile(
+			`^(?:Error while reading data, error message: )?JSON parsing error in row starting at position \d+(?:\b.*)?$`,
+		),
 		func([]string) string { return "JSON parsing error" },
 	},
 	{
