@@ -23,6 +23,11 @@ func (p *d8aProtocol) ID() string {
 	return "d8a"
 }
 
+// RequestParams implements protocol.Protocol with the GA4 request layout.
+func (p *d8aProtocol) RequestParams() protocol.RequestParams {
+	return p.child.RequestParams()
+}
+
 func (p *d8aProtocol) Columns() schema.Columns {
 	return WrapColumns(
 		p.child.Columns(),

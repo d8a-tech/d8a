@@ -57,7 +57,7 @@ Use `session_total_events`, `$env.session_total_events`, or `$env["session_total
 
 Filters run in two stages:
 
-1. **Event filters** (`target: event` or no target) run on each event after session splitting and before session columns are calculated. Field values are compared as text, and a missing field reads as an empty string.
+1. **Event filters** (`target: event` or no target) run on each event after session splitting and before session columns are calculated. Field values are compared as text, and a missing field reads as an empty string (`ip_address` is the stored, masked address). [Event transformations](event-transformations.md) use the same field names but represent missing values as `nil`.
 2. **Session filters** (`target: session`) run on each finalized session after its session columns are calculated from the events the event stage kept. A session that fails is dropped with all its events; a session that passes is written unchanged, so session totals and first and last values always describe the written events.
 
 A unit has to pass both stages, and neither stage restores what the other dropped. Within a stage, matching any live `allow` filter is enough, a matching live `exclude` filter wins, and filters in test mode never turn on allowlisting.
@@ -126,7 +126,7 @@ See [expr-lang language definition](https://expr-lang.org/docs/language-definiti
 - name: "page_views_only"
   type: allow
   test_mode: false
-  expression: 'event_name == "page_view" || event_name == "screen_view"' # requires event_name in filters.fields
+  expression: 'name == "page_view" || name == "screen_view"' # requires name in filters.fields
 ```
 
 ### Drop sessions with few events

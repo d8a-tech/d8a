@@ -9,12 +9,16 @@ import (
 	"time"
 
 	"github.com/d8a-tech/d8a/pkg/columns"
+	"github.com/d8a-tech/d8a/pkg/columnset"
 	"github.com/d8a-tech/d8a/pkg/currency"
+	"github.com/d8a-tech/d8a/pkg/customcolumns"
+	"github.com/d8a-tech/d8a/pkg/dbip"
 	"github.com/d8a-tech/d8a/pkg/properties"
 	"github.com/d8a-tech/d8a/pkg/protocol"
 	"github.com/d8a-tech/d8a/pkg/receiver"
 	"github.com/d8a-tech/d8a/pkg/schema"
 	"github.com/d8a-tech/d8a/pkg/telemetry"
+	"github.com/d8a-tech/d8a/pkg/transformations"
 	"github.com/d8a-tech/d8a/pkg/util"
 	"github.com/d8a-tech/d8a/pkg/worker"
 	"github.com/sirupsen/logrus"
@@ -269,7 +273,7 @@ func Run(ctx context.Context, cancel context.CancelFunc, args []string) error { 
 					}()
 
 					// Start server and handle its error
-					server := buildReceiverServer(cmd, serverStorage, converter)
+					server := buildReceiverServer(cmd, serverStorage, converter, geoProvider) //nolint:contextcheck,lll // background metrics ctx
 					serverErr := server.Run(ctx)
 					if serverErr != nil {
 						logrus.Errorf("server error: %v", serverErr)
@@ -331,7 +335,7 @@ func Run(ctx context.Context, cancel context.CancelFunc, args []string) error { 
 						return err
 					}
 					defer cleanupReceiverStorage()
-					server := buildReceiverServer(cmd, serverStorage, converter)
+					server := buildReceiverServer(cmd, serverStorage, converter, geoProvider) //nolint:contextcheck,lll // background metrics ctx
 					return server.Run(ctx)
 				},
 			},
@@ -475,7 +479,9 @@ func Run(ctx context.Context, cancel context.CancelFunc, args []string) error { 
 
 // buildReceiverServer constructs a receiver.Server from CLI flags and the given storage.
 // For as long as we don't support multi-property, we return a single protocol.
-func buildReceiverServer(cmd *cli.Command, storage receiver.Storage, converter currency.Converter) *receiver.Server {
+func buildReceiverServer(
+	cmd *cli.Command, storage receiver.Storage, converter currency.Converter, geoProvider dbip.LookupProvider,
+) *receiver.Server {
 	currentProtocol := protocolByID(cmd.String(protocolFlag.Name), cmd, converter)
 	if currentProtocol == nil {
 		logrus.Panicf("protocol %s not found", cmd.String(protocolFlag.Name))
@@ -494,6 +500,12 @@ func buildReceiverServer(cmd *cli.Command, storage receiver.Storage, converter c
 		cmd.Int(serverPortFlag.Name),
 		receiver.WithHost(cmd.String(serverHostFlag.Name)),
 		receiver.WithHitProcessingRule(receiver.IPMasking(settingsRegistry)),
+		receiver.WithHitBatchProcessingRule(receiver.NewTransformationBatchProcessingRule(
+			settingsRegistry, transformationsCatalog(cmd),
+			transformations.ExtractionDependencies{Columns: map[string]schema.ColumnsRegistry{
+				currentProtocol.ID(): receiverColumnsRegistry(currentProtocol, settingsRegistry, geoProvider),
+			}},
+		)),
 		trustedProxiesOption(cmd.StringSlice(serverTrustedProxiesFlag.Name)),
 		receiver.WithMaxHitsPerRequest(cmd.Int(receiverMaxHitsPerRequestFlag.Name)),
 		receiver.WithMaxRequestBodyBytes(1024*cmd.Int(receiverMaxRequestKbytesFlag.Name)),
@@ -515,6 +527,7 @@ func propertySettings(cmd *cli.Command) properties.SettingsRegistry {
 		SessionJoinBySessionStamp:  cmd.Bool(sessionsJoinBySessionStampFlag.Name),
 		SessionJoinByUserID:        cmd.Bool(sessionsJoinByUserIDFlag.Name),
 		IPMaskingLevel:             cmd.Int(propertySettingsIPMaskingLevelFlag.Name),
+		Transformations:            loadTransformationsConfig(cmd),
 		Filters: func() *properties.FiltersConfig {
 			var filtersConfig properties.FiltersConfig
 			// Config file is optional; stat before parsing
@@ -561,4 +574,33 @@ func propertySettings(cmd *cli.Command) properties.SettingsRegistry {
 			settings,
 		),
 	)
+}
+
+func loadTransformationsConfig(cmd *cli.Command) *properties.TransformationsConfig {
+	if _, err := os.Stat(configFile); os.IsNotExist(err) {
+		return nil
+	}
+	config, err := properties.ParseTransformationsConfig(configFile)
+	if err != nil {
+		logrus.WithError(err).Panic("failed to load transformations config")
+	}
+	if _, err := transformationsCatalog(cmd).Compile(config); err != nil {
+		logrus.WithError(err).Panic("invalid transformations config")
+	}
+	return &config
+}
+
+// receiverColumnsRegistry builds the event columns early transformations read. Device
+// detection stays stubbed: transformations never read device fields, so the receiver
+// does not need the worker's detector.
+func receiverColumnsRegistry(
+	theProtocol protocol.Protocol, psr properties.SettingsRegistry, geoProvider dbip.LookupProvider,
+) schema.ColumnsRegistry {
+	options := []columnset.ColumnSetOption{columnset.WithCustomColumnsRegistry(
+		customcolumns.NewCustomColumnsPropertySettingsRegistry(psr, customcolumns.NewBuilder()),
+	)}
+	if geoProvider != nil {
+		options = append(options, columnset.WithGeoProvider(geoProvider))
+	}
+	return columnset.DefaultColumnRegistry(theProtocol, psr, options...)
 }

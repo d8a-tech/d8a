@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/d8a-tech/d8a/pkg/expressions"
 	"github.com/d8a-tech/d8a/pkg/properties"
 	"github.com/d8a-tech/d8a/pkg/schema"
 	expr "github.com/expr-lang/expr"
@@ -271,7 +272,7 @@ func CompileFilters(config properties.FiltersConfig) (Filters, error) {
 }
 
 func compileOptions() []expr.Option {
-	return append(FunctionOptions(), expr.AllowUndefinedVariables())
+	return append(expressions.FunctionOptions(), expr.AllowUndefinedVariables())
 }
 
 func compileCondition(cond properties.ConditionConfig) (compiledCondition, error) {

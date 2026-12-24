@@ -53,4 +53,19 @@ type Protocol interface {
 	// Consumers stop at the first error; implementations stop after yielding an
 	// error or when yield returns false.
 	Hits(*fasthttp.RequestCtx, *hits.ParsedRequest) iter.Seq2[*hits.Hit, error]
+	// RequestParams describes the protocol's requests for early event transformations.
+	RequestParams() RequestParams
+}
+
+// RequestParams tells tools that rewrite tracking requests (early event transformations)
+// where a protocol keeps event data. The zero value makes a protocol read-only for them.
+type RequestParams struct {
+	// Fields maps core event fields (name, page_location, page_title, page_referrer,
+	// user_id) to the query parameter that stores them.
+	Fields map[string]string
+	// TextParamPrefix and NumberParamPrefix prefix custom event parameters ("ep.", "epn.");
+	// empty when the protocol has none.
+	TextParamPrefix, NumberParamPrefix string
+	// ReadOnly lists query parameters that identify the hit or drive protocol plumbing.
+	ReadOnly []string
 }

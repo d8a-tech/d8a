@@ -1,4 +1,5 @@
-package splitter
+// Package expressions provides the shared traffic-filter and transformation functions.
+package expressions
 
 import (
 	"net"
