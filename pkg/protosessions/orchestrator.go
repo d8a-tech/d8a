@@ -32,6 +32,9 @@ type Orchestrator struct {
 	// processed and the next one. Only the timing wheel loop uses the map.
 	bucketFetches map[int64]*bucketFetch
 
+	// pendingAnnotations wait for their proto-session to open. Only processBatch uses them.
+	pendingAnnotations *pendingAnnotations
+
 	processBatchHist     metric.Float64Histogram
 	conflictCheckHist    metric.Float64Histogram
 	handleBatchHist      metric.Float64Histogram
@@ -157,6 +160,7 @@ func NewOrchestrator(
 		evictionStrategy:                RewriteIDAndUpdateInPlaceStrategy,
 		identifierIsolationGuardFactory: NewDefaultIdentifierIsolationGuardFactory(),
 		bucketFetches:                   make(map[int64]*bucketFetch),
+		pendingAnnotations:              newPendingAnnotations(),
 
 		// metrics
 		processBatchHist:     processBatchHist,
@@ -241,10 +245,11 @@ func (o *Orchestrator) processBatch(
 		return nil
 	}
 
-	// Annotation hits (hits.Hit.Annotation) only enrich sessions that are already open. They take
+	// Annotation hits (hits.Hit.Annotation) only enrich sessions that ordinary hits open. They take
 	// none of the steps below - no identifier registration, eviction, bucket mark or timing wheel
 	// update - and are attached in the same HandleBatch transaction as the ordinary hits, after
-	// them, so they can join a session created in this very batch. See annotationAppends.
+	// them, so they can join a session created in this very batch. Those that come before their
+	// session wait for it for a moment, in memory. See buildAnnotationAppends.
 	hitsBatch, annotations := partitionAnnotations(hitsBatch)
 	if len(hitsBatch) == 0 {
 		return o.attachAnnotationsOnly(ctx, annotations)
@@ -324,7 +329,7 @@ func (o *Orchestrator) processBatch(
 
 	// Annotations resolve their owners after the ordinary hits registered their identifiers, and
 	// attach in the same transaction.
-	attachReqs, droppedAnnotations, err := o.annotationAppends(ctx, annotations)
+	attach, err := o.buildAnnotationAppends(ctx, annotations, newBatch, appendReqs)
 	if err != nil {
 		return err
 	}
@@ -332,13 +337,13 @@ func (o *Orchestrator) processBatch(
 	// Execute the batch: append hits, mark buckets, attach annotations, fetch evicted proto-session hits.
 	handleBatchStart := time.Now()
 	appendResps, getEvictedResps, markResps := o.backend.HandleBatch(
-		ctx, append(appendReqs, attachReqs...), getEvictedReqs, markReqs,
+		ctx, append(appendReqs, attach.requests...), getEvictedReqs, markReqs,
 	)
 	o.handleBatchHist.Record(ctx, time.Since(handleBatchStart).Seconds())
 	if err := o.checkHandleBatchResponses(appendResps, markResps); err != nil {
 		return err
 	}
-	countAnnotations(ctx, appendResps[len(appendReqs):], droppedAnnotations)
+	o.settleAnnotations(ctx, attach, appendResps[len(appendReqs):])
 	// Hits that can never be stored are dropped with their metadata, so the task does not retry forever.
 	for _, hit := range droppedByBackend(appendResps) {
 		hitsToDrop[hits.ClientID("dropped:"+hit.ID)] = hit
@@ -370,19 +375,18 @@ func (o *Orchestrator) processBatch(
 
 // attachAnnotationsOnly attaches a batch that has only annotations.
 func (o *Orchestrator) attachAnnotationsOnly(ctx context.Context, annotations []*hits.Hit) ProtosessionError {
-	attachReqs, dropped, err := o.annotationAppends(ctx, annotations)
+	attach, err := o.buildAnnotationAppends(ctx, annotations, nil, nil)
 	if err != nil {
 		return err
 	}
-	if len(attachReqs) == 0 {
-		annotationsDroppedCounter.Add(ctx, dropped)
-		return nil
+	var responses []*AppendHitsToProtoSessionResponse
+	if len(attach.requests) > 0 {
+		responses, _, _ = o.backend.HandleBatch(ctx, attach.requests, nil, nil)
+		if err := o.checkHandleBatchResponses(responses, nil); err != nil {
+			return err
+		}
 	}
-	appendResps, _, _ := o.backend.HandleBatch(ctx, attachReqs, nil, nil)
-	if err := o.checkHandleBatchResponses(appendResps, nil); err != nil {
-		return err
-	}
-	countAnnotations(ctx, appendResps, dropped)
+	o.settleAnnotations(ctx, attach, responses)
 	return nil
 }
 

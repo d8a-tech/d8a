@@ -56,13 +56,24 @@ func newPipelineWith(
 	orchestratorOpts []protosessions.OrchestratorOptionsFunc,
 	settingsOpts ...properties.TestSettingsOption,
 ) *pipeline {
+	keep := func(backend protosessions.BatchedIOBackend) protosessions.BatchedIOBackend { return backend }
+	return newPipelineOver(t, keep, properties.NewTestSettingRegistry(settingsOpts...), orchestratorOpts...)
+}
+
+// newPipelineOver also takes the property settings and a wrapper for the Bolt backend.
+func newPipelineOver(
+	t *testing.T,
+	wrap func(protosessions.BatchedIOBackend) protosessions.BatchedIOBackend,
+	registry properties.SettingsRegistry,
+	orchestratorOpts ...protosessions.OrchestratorOptionsFunc,
+) *pipeline {
 	ctx, cancel := context.WithCancel(context.Background())
 	db, err := bbolt.Open(filepath.Join(t.TempDir(), "bolt.db"), 0o600, nil)
 	require.NoError(t, err)
 	boltBackend, err := bolt.NewBatchedProtosessionsIOBackend(db, encoding.CBOREncoder, encoding.CBORDecoder)
 	require.NoError(t, err)
 
-	backend := protosessions.NewDeduplicatingBatchedIOBackend(boltBackend)
+	backend := protosessions.NewDeduplicatingBatchedIOBackend(wrap(boltBackend))
 	p := &pipeline{t: t, db: db, backend: backend}
 	closer := protosessions.NewTestCloser(protosessions.WithCloseHandler(func(batch [][]*hits.Hit) error {
 		p.mu.Lock()
@@ -89,7 +100,7 @@ func newPipelineWith(
 			p.requeued = append(p.requeued, requeued...)
 			return nil
 		}),
-		properties.NewTestSettingRegistry(settingsOpts...),
+		registry,
 		orchestratorOpts...,
 	)
 	p.handler = protosessions.NewHandler(p.orchestrator)

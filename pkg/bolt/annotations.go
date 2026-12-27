@@ -20,8 +20,7 @@ const (
 	// only enrich sessions, so in-flight legacy ones may be lost).
 	legacyAnnotationsBucket = "annotations"
 	// closeClaimsBucket held close claims, which no longer exist; it is dropped on open.
-	closeClaimsBucket    = "closeClaims"
-	maxAnnotationIDBytes = 128
+	closeClaimsBucket = "closeClaims"
 )
 
 func (b *boltBatchedIOBackend) annotationsKey(clientID hits.ClientID) []byte {
@@ -54,23 +53,25 @@ func (b *boltBatchedIOBackend) processAttachRequests(
 		if responses[i] != nil || outcomes.errs[i] != nil || len(request.Annotations) == 0 {
 			continue
 		}
+		closing := mapBucket.Get([]byte(boundedID(request.ProtoSessionID)))
+		if closing == nil {
+			outcomes.missing[i] = true
+			continue
+		}
+		closingBucket := int64(binary.BigEndian.Uint64(closing)) //nolint:gosec // bucket IDs are always positive
 		outcomes.attached[i], outcomes.errs[i] = b.attach(
-			sessionsBucket, mapBucket, annotationsRoot, request, encoded[i].annotations,
+			sessionsBucket, annotationsRoot, closingBucket, request, encoded[i].annotations,
 		)
 	}
 }
 
 func (b *boltBatchedIOBackend) attach(
-	sessionsBucket, mapBucket, annotationsRoot *bolt.Bucket,
+	sessionsBucket, annotationsRoot *bolt.Bucket,
+	closingBucket int64,
 	request *protosessions.AppendHitsToProtoSessionRequest,
 	encoded [][]byte,
 ) ([]bool, error) {
 	attached := make([]bool, len(request.Annotations))
-	closing := mapBucket.Get([]byte(boundedID(request.ProtoSessionID)))
-	if closing == nil {
-		return attached, nil
-	}
-	closingBucket := int64(binary.BigEndian.Uint64(closing)) //nolint:gosec // bucket IDs are always positive
 	maxCount, maxBytes := protosessions.AnnotationLimits(
 		ordinaryHitCount(sessionsBucket.Bucket(b.protoSessionKey(request.ProtoSessionID))),
 	)
@@ -89,7 +90,7 @@ func (b *boltBatchedIOBackend) attach(
 		toAttach := request.Annotations[j]
 		id := toAttach.Hit.ID
 		// Not attachable, whatever is retried: no or oversized ID, or the session closes first.
-		if id == "" || len(id) > maxAnnotationIDBytes || closingBucket <= toAttach.RequireOpenAfterBucket {
+		if !protosessions.ValidAnnotationID(id) || closingBucket <= toAttach.RequireOpenAfterBucket {
 			continue
 		}
 		if stored == nil {

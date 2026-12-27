@@ -264,10 +264,11 @@ type encodedHit struct {
 type appendOutcomes struct {
 	errs     []error
 	attached [][]bool
+	missing  []bool // the annotations' proto-session doesn't exist
 }
 
 func newAppendOutcomes(n int) *appendOutcomes {
-	return &appendOutcomes{errs: make([]error, n), attached: make([][]bool, n)}
+	return &appendOutcomes{errs: make([]error, n), attached: make([][]bool, n), missing: make([]bool, n)}
 }
 
 // getPayloads collects, inside the transaction, each get request's encoded hits and annotations.
@@ -358,7 +359,8 @@ func (b *boltBatchedIOBackend) publishAppendResponses(
 			attached = make([]bool, len(request.Annotations))
 		}
 		responses[i] = &protosessions.AppendHitsToProtoSessionResponse{
-			Err: outcomes.errs[i], Attached: attached, DroppedHits: encoded[i].dropped,
+			Err: outcomes.errs[i], Attached: attached, ProtoSessionMissing: outcomes.missing[i],
+			DroppedHits: encoded[i].dropped,
 		}
 	}
 }
