@@ -612,6 +612,38 @@ test("releasing annotations leaves queued ordinary events on their timer, in ord
   assert.deepEqual(sentNames(w), ["page_view", "note", "click1", "click2"]);
 });
 
+test("an annotation recorded during the release waits for the timer", async () => {
+  // given: two held annotations, the first of them in flight
+  const { w, d, timers } = setup();
+  const requests = controlFetch(w);
+  d.enqueueEvent("page_view", {});
+  d.enqueueEvent("note1", {}, { annotation: true });
+  d.enqueueEvent("note2", {}, { annotation: true });
+  timers.run();
+  await settle();
+  requests[0].resolve({ status: 204 });
+  await settle();
+  assert.deepEqual(sentNames(w), ["page_view", "note1"]);
+
+  // when: another one is recorded, then the held ones succeed
+  d.enqueueEvent("late", {}, { annotation: true });
+  const armed = timers.ids();
+  assert.equal(armed.length, 1);
+  requests[1].resolve({ status: 204 });
+  await settle();
+  requests[2].resolve({ status: 204 });
+  await settle();
+
+  // then: only the held ones were sent, and the timer is the same one
+  assert.deepEqual(sentNames(w), ["page_view", "note1", "note2"]);
+  assert.deepEqual(timers.ids(), armed);
+
+  // and when it runs
+  timers.run();
+  await settle();
+  assert.deepEqual(sentNames(w), ["page_view", "note1", "note2", "late"]);
+});
+
 test("every held annotation is released once, without a timer, beyond one batch", async () => {
   // given: the maximum held, more than a batch (25)
   const { w, d } = setup();

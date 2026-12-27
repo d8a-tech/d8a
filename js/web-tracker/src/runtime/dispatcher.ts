@@ -285,12 +285,15 @@ export function createDispatcher({
 
   // One-shot: the first successful ordinary send releases the held annotations. They go out at
   // once, because a visitor may leave before another flush interval passes. Ordinary events wait
-  // for their timer. Annotations not started yet stay queued, so an exit flush still sends them.
+  // for their timer, and so does an annotation recorded later. Annotations not started yet stay
+  // queued, so an exit flush still sends them.
   async function releaseHeldAnnotations(useBeacon: boolean) {
     if (ordinarySent) return;
     ordinarySent = true;
-    for (let i = queue.findIndex(isAnnotation); i >= 0; i = queue.findIndex(isAnnotation)) {
-      await sendBatch(queue.splice(i, 1), { useBeacon });
+    for (const ev of queue.filter(isAnnotation)) {
+      const i = queue.indexOf(ev);
+      // An exit or timer flush may have taken it meanwhile.
+      if (i >= 0) await sendBatch(queue.splice(i, 1), { useBeacon });
     }
   }
 
