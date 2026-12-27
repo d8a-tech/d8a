@@ -5,7 +5,7 @@ import { createDispatcher } from "../src/runtime/dispatcher.ts";
 import { createRuntimeState } from "../src/runtime/state.ts";
 import { PROPERTY_ID, TRACKER_DOMAIN, makeWindowMock } from "./test-utils.ts";
 
-type Timers = { run: () => void; pending: () => number };
+type Timers = { run: () => void; pending: () => number; ids: () => number[] };
 
 function setup({ fetchNeverResolves = false } = {}) {
   // Timers run only when the test runs them.
@@ -27,6 +27,7 @@ function setup({ fetchNeverResolves = false } = {}) {
       for (const fn of due) fn();
     },
     pending: () => scheduled.size,
+    ids: () => [...scheduled.keys()],
   };
   if (fetchNeverResolves) {
     w.fetch = (url: string, opts?: unknown) => {
@@ -441,17 +442,16 @@ test("an annotation is not sent before an ordinary send succeeded", async () => 
 
 test("held annotations don't block ordinary events", async () => {
   // given: one event per batch, an annotation queued ahead of the page view
-  const { w, d, state, timers } = setup();
+  const { w, d, state } = setup();
   state.propertyConfigs[PROPERTY_ID].max_batch_size = 1;
   d.enqueueEvent("note", {}, { annotation: true });
 
   // when
   d.enqueueEvent("page_view", {});
-  await settle();
 
   // then: the page view is sent first, the annotation after it
   assert.deepEqual(sentNames(w), ["page_view"]);
-  await drain(timers);
+  await settle();
   assert.deepEqual(sentNames(w), ["page_view", "note"]);
 });
 
@@ -557,6 +557,162 @@ test("a beacon releases annotations only when the browser queued it", async () =
     assert.equal(beacons[0], "page_view");
     assert.equal(beacons.includes("note"), queued, `queued=${queued}`);
     assert.equal(timers.pending(), 0);
+  }
+});
+
+test("held annotations follow the confirmed page view without another timer", async () => {
+  // given
+  const { w, d, timers } = setup();
+  const requests = controlFetch(w);
+  d.enqueueEvent("page_view", {});
+  d.enqueueEvent("note1", {}, { annotation: true });
+  d.enqueueEvent("note2", {}, { annotation: true });
+  timers.run();
+  await settle();
+  assert.deepEqual(sentNames(w), ["page_view"]);
+
+  // when: the requests succeed one after another, and no timer runs
+  requests[0].resolve({ status: 204 });
+  await settle();
+  requests[1].resolve({ status: 204 });
+  await settle();
+
+  // then
+  assert.deepEqual(sentNames(w), ["page_view", "note1", "note2"]);
+});
+
+test("releasing annotations leaves queued ordinary events on their timer, in order", async () => {
+  // given: two clicks are recorded while the page view is in flight
+  const { w, d, timers } = setup();
+  const requests = controlFetch(w);
+  d.enqueueEvent("note", {}, { annotation: true });
+  d.enqueueEvent("page_view", {});
+  timers.run();
+  await settle();
+  d.enqueueEvent("click1", {});
+  d.enqueueEvent("click2", {});
+  const armed = timers.ids();
+  assert.equal(armed.length, 1);
+
+  // when
+  requests[0].resolve({ status: 204 });
+  await settle();
+
+  // then: only the annotation is sent, and the clicks' timer is the same one
+  assert.deepEqual(sentNames(w), ["page_view", "note"]);
+  assert.deepEqual(timers.ids(), armed);
+
+  // and when it runs
+  w.fetch = (url: string, opts?: unknown) => {
+    w.fetchCalls.push({ url, opts });
+    return Promise.resolve({ status: 204 });
+  };
+  timers.run();
+  await settle();
+  assert.deepEqual(sentNames(w), ["page_view", "note", "click1", "click2"]);
+});
+
+test("an annotation recorded during the release waits for the timer", async () => {
+  // given: two held annotations, the first of them in flight
+  const { w, d, timers } = setup();
+  const requests = controlFetch(w);
+  d.enqueueEvent("page_view", {});
+  d.enqueueEvent("note1", {}, { annotation: true });
+  d.enqueueEvent("note2", {}, { annotation: true });
+  timers.run();
+  await settle();
+  requests[0].resolve({ status: 204 });
+  await settle();
+  assert.deepEqual(sentNames(w), ["page_view", "note1"]);
+
+  // when: another one is recorded, then the held ones succeed
+  d.enqueueEvent("late", {}, { annotation: true });
+  const armed = timers.ids();
+  assert.equal(armed.length, 1);
+  requests[1].resolve({ status: 204 });
+  await settle();
+  requests[2].resolve({ status: 204 });
+  await settle();
+
+  // then: only the held ones were sent, and the timer is the same one
+  assert.deepEqual(sentNames(w), ["page_view", "note1", "note2"]);
+  assert.deepEqual(timers.ids(), armed);
+
+  // and when it runs
+  timers.run();
+  await settle();
+  assert.deepEqual(sentNames(w), ["page_view", "note1", "note2", "late"]);
+});
+
+test("every held annotation is released once, without a timer, beyond one batch", async () => {
+  // given: the maximum held, more than a batch (25)
+  const { w, d } = setup();
+  const expected = Array.from({ length: 32 }, (_, i) => `note${i}`);
+  for (const name of expected) d.enqueueEvent(name, {}, { annotation: true });
+  d.enqueueEvent("page_view", {});
+
+  // when: no timer runs
+  await d.flushNow();
+  for (let i = 0; i < 10; i++) await settle();
+
+  // then
+  assert.deepEqual(sentNames(w), ["page_view", ...expected]);
+});
+
+test("a page left while the page view is in flight sends each annotation once", async () => {
+  const restoreClock = freezeClock();
+  try {
+    // given
+    const { w, d, timers } = setup();
+    const requests = controlFetch(w);
+    d.attachLifecycleFlush();
+    d.enqueueEvent("note1", {}, { annotation: true });
+    d.enqueueEvent("note2", {}, { annotation: true });
+    d.enqueueEvent("page_view", {});
+    void d.flushNow();
+    await settle();
+
+    // when: the page is left, then the page view succeeds
+    pagehide(w);
+    await settle();
+    assert.deepEqual(sentNames(w), ["page_view", "note1", "note2"]);
+    for (const request of requests) request.resolve({ status: 204 });
+    await drain(timers);
+
+    // then
+    assert.deepEqual(sentNames(w), ["page_view", "note1", "note2"]);
+  } finally {
+    restoreClock();
+  }
+});
+
+test("a page left during the release sends the remaining annotations once", async () => {
+  const restoreClock = freezeClock();
+  try {
+    // given: the page view succeeded and the first annotation is in flight
+    const { w, d, timers } = setup();
+    const requests = controlFetch(w);
+    d.attachLifecycleFlush();
+    for (const name of ["note1", "note2", "note3"]) {
+      d.enqueueEvent(name, {}, { annotation: true });
+    }
+    d.enqueueEvent("page_view", {});
+    void d.flushNow();
+    await settle();
+    requests[0].resolve({ status: 204 });
+    await settle();
+    assert.deepEqual(sentNames(w), ["page_view", "note1"]);
+
+    // when
+    pagehide(w);
+
+    // then: the others start at once, and nothing is repeated afterwards
+    assert.deepEqual(sentNames(w), ["page_view", "note1", "note2", "note3"]);
+    for (const request of requests) request.resolve({ status: 204 });
+    await drain(timers);
+    assert.deepEqual(sentNames(w), ["page_view", "note1", "note2", "note3"]);
+  } finally {
+    restoreClock();
   }
 });
 
@@ -671,8 +827,9 @@ test("consent revoked while an annotation is held applies when it is released", 
 test("on exit with the gate closed, ordinary events take the bounded batch first", async () => {
   const restoreClock = freezeClock();
   try {
-    // given: two slots per batch and [note1, note2, page_view] queued, none sent yet
-    const { w, d, state } = setup();
+    // given: two slots per batch and [note1, note2, page_view] queued, none sent yet; the page is
+    // gone before any response
+    const { w, d, state } = setup({ fetchNeverResolves: true });
     state.propertyConfigs[PROPERTY_ID].max_batch_size = 2;
     d.attachLifecycleFlush();
     d.enqueueEvent("note1", {}, { annotation: true });
