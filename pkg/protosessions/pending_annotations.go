@@ -86,15 +86,3 @@ func (p *pendingAnnotations) remove(entry *annotationEntry) {
 		delete(p.entries, entry.hit.ID)
 	}
 }
-
-// expire removes the annotations that waited too long and returns their number.
-func (p *pendingAnnotations) expire(now time.Time) int64 {
-	expired := int64(0)
-	for _, entry := range p.entries {
-		if entry.expired(now) {
-			p.remove(entry)
-			expired++
-		}
-	}
-	return expired
-}

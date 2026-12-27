@@ -3,12 +3,16 @@ package protosessions_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/d8a-tech/d8a/pkg/hits"
 	"github.com/d8a-tech/d8a/pkg/properties"
 	"github.com/d8a-tech/d8a/pkg/protosessions"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -212,6 +216,84 @@ func TestAnEarlyAnnotationSurvivesAFailedBatch(t *testing.T) {
 	assert.Equal(t, annotationCounts{attached: 1, late: 1}, counts())
 }
 
+func TestAFailedBatchDoesNotExpireWaitingAnnotations(t *testing.T) {
+	// given
+	counts := countingAnnotations(t)
+	p, f := newFaultyPipeline(t)
+	p.send(annotationAt("a", "note", 0))
+
+	// when: a batch after the annotation's wait can't be saved, and an older hit is processed next
+	f.failBatches = true
+	failed := p.handler(map[string]string{}, &hits.HitProcessingTask{Hits: []*hits.Hit{hitAt("b", "b1", 31)}})
+	f.failBatches = false
+	countsAfterFailure := counts()
+	p.send(hitAt("a", "a1", 1))
+
+	// then
+	require.NotNil(t, failed)
+	assert.Equal(t, annotationCounts{}, countsAfterFailure)
+	assert.Equal(t, []string{"a1 | note"}, summary(p.closeUpTo(200, 1)))
+	assert.Equal(t, annotationCounts{attached: 1, late: 1}, counts())
+}
+
+func TestARepeatedAnnotationExpiresWithTheWaitingOne(t *testing.T) {
+	// given
+	counts := countingAnnotations(t)
+	p := newPipeline(t)
+	p.send(annotationAt("a", "note", 0))
+
+	// when: its session opens too late, in a batch that repeats it
+	p.send(annotationAt("a", "note", 0), hitAt("a", "a1", 31))
+
+	// then
+	assert.Equal(t, []string{"a1 | "}, summary(p.closeUpTo(200, 1)))
+	assert.Equal(t, annotationCounts{dropped: 1}, counts())
+}
+
+func TestExpiredAnnotationsMakeRoomForNewOnes(t *testing.T) {
+	// given: as many waiting annotations as there is room for
+	const room = 1024
+	counts := countingAnnotations(t)
+	p := newPipeline(t)
+	early := make([]*hits.Hit, room)
+	for i := range early {
+		early[i] = annotationAt(fmt.Sprintf("ghost-%d", i), fmt.Sprintf("ghost-note-%d", i), 0)
+	}
+	p.send(early...)
+
+	// when: a new early annotation comes in the batch in which all of them expire
+	p.send(hitAt("b", "b1", 31), annotationAt("a", "note", 31))
+	p.send(hitAt("a", "a1", 32))
+
+	// then
+	assert.Equal(t, []string{"a1 | note", "b1 | "}, summary(p.closeUpTo(200, 2)))
+	assert.Equal(t, annotationCounts{attached: 1, late: 1, dropped: room}, counts())
+}
+
+// lookupWarnings counts the warnings about failed lookups of waiting annotations.
+type lookupWarnings struct{ count atomic.Int64 }
+
+func (*lookupWarnings) Levels() []logrus.Level { return []logrus.Level{logrus.WarnLevel} }
+
+func (w *lookupWarnings) Fire(entry *logrus.Entry) error {
+	if strings.HasPrefix(entry.Message, "could not look up the session of waiting annotation") {
+		w.count.Add(1)
+	}
+	return nil
+}
+
+func countingLookupWarnings(t *testing.T) *lookupWarnings {
+	logger, warnings := logrus.StandardLogger(), &lookupWarnings{}
+	hooks := make(logrus.LevelHooks)
+	for level, existing := range logger.Hooks {
+		hooks[level] = append([]logrus.Hook(nil), existing...)
+	}
+	hooks.Add(warnings)
+	before := logger.ReplaceHooks(hooks)
+	t.Cleanup(func() { logger.ReplaceHooks(before) })
+	return warnings
+}
+
 func TestAWaitingAnnotationWhoseLookupFailsBlocksNoOtherHits(t *testing.T) {
 	testCases := []struct {
 		name    string
@@ -223,7 +305,7 @@ func TestAWaitingAnnotationWhoseLookupFailsBlocksNoOtherHits(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			// given: a waiting annotation whose lookup starts to fail
-			counts := countingAnnotations(t)
+			counts, warnings := countingAnnotations(t), countingLookupWarnings(t)
 			p, f := newFaultyPipeline(t)
 			p.send(annotationIn("broken", "a", "s", "note", 0))
 			tc.breakIt(f)
@@ -237,6 +319,7 @@ func TestAWaitingAnnotationWhoseLookupFailsBlocksNoOtherHits(t *testing.T) {
 			// then: every batch succeeded (send requires it) and the annotation joined its session
 			assert.Equal(t, []string{"a1 | note", "b1 | ", "c1 | "}, summary(p.closeUpTo(200, 3)))
 			assert.Equal(t, annotationCounts{attached: 1, late: 1}, counts())
+			assert.Equal(t, int64(1), warnings.count.Load(), "only the first of the two failures is logged")
 		})
 	}
 }

@@ -65,7 +65,7 @@ func annotationBefore(a, b *hits.Hit) bool {
 type annotationAppends struct {
 	requests []*AppendHitsToProtoSessionRequest
 	entries  [][]*annotationEntry // of each request's Annotations
-	refused  []*annotationEntry   // dropped whatever storage answers: no property or ambiguous owner
+	refused  []*annotationEntry   // dropped whatever storage answers: no property, ambiguous owner or expired
 	now      time.Time            // the time annotations expire at in this batch
 }
 
@@ -76,7 +76,8 @@ type annotationAppends struct {
 //
 // With ordinary hits (accepted, sorted by time, and their append requests), the annotations that
 // wait for their proto-session are tried again: only ordinary hits open proto-sessions. They keep
-// waiting until settleAnnotations, so a batch that fails before that loses none of them.
+// waiting, also when they expired, until settleAnnotations, so a batch that fails before that
+// changes neither them nor the metrics.
 func (o *Orchestrator) buildAnnotationAppends(
 	ctx context.Context,
 	annotations, ordinary []*hits.Hit,
@@ -90,43 +91,53 @@ func (o *Orchestrator) buildAnnotationAppends(
 			now = newest
 		}
 	}
-	annotationsDroppedCounter.Add(ctx, o.pendingAnnotations.expire(now))
-
 	appends := &annotationAppends{now: now}
-	entries := o.annotationsToAttach(annotations, len(ordinaryAppends) > 0)
+	entries := o.annotationsToAttach(annotations, len(ordinaryAppends) > 0, appends)
 	resolved, err := o.resolveAnnotationOwners(ctx, entries, appends)
 	if err != nil {
 		return nil, err
 	}
-	opened := make(map[hits.ClientID]bool, len(ordinaryAppends))
-	for _, request := range ordinaryAppends {
-		opened[request.ProtoSessionID] = true
+	if len(o.pendingAnnotations.entries) > 0 {
+		opened := make(map[hits.ClientID]bool, len(ordinaryAppends))
+		for _, request := range ordinaryAppends {
+			opened[request.ProtoSessionID] = true
+		}
+		// A waiting annotation's proto-session can only have been opened by this batch. Sending the
+		// others would encode them again with every batch, for nothing.
+		resolved = slices.DeleteFunc(resolved, func(entry *annotationEntry) bool {
+			return o.pendingAnnotations.has(entry) && !entry.lookupFailed && !opened[GetIsolatedClientID(entry.hit)]
+		})
 	}
-	// A waiting annotation's proto-session can only have been opened by this batch. Sending the
-	// others would encode them again with every batch, for nothing.
-	resolved = slices.DeleteFunc(resolved, func(entry *annotationEntry) bool {
-		return o.pendingAnnotations.has(entry) && !entry.lookupFailed && !opened[GetIsolatedClientID(entry.hit)]
-	})
 	o.buildAttachRequests(resolved, appends)
 	return appends, nil
 }
 
-// annotationsToAttach returns a batch's own annotations, without those that already wait, and
-// optionally the waiting ones, in order.
-func (o *Orchestrator) annotationsToAttach(annotations []*hits.Hit, withWaiting bool) []*annotationEntry {
+// annotationsToAttach returns a batch's own annotations and optionally the waiting ones, in order.
+// It refuses the waiting ones that expired. A batch's own annotation that already waits is left
+// out, expired or not: the waiting one decides what becomes of it.
+func (o *Orchestrator) annotationsToAttach(
+	annotations []*hits.Hit,
+	withWaiting bool,
+	appends *annotationAppends,
+) []*annotationEntry {
 	entries := make([]*annotationEntry, 0, len(annotations)+len(o.pendingAnnotations.entries))
 	for _, annotation := range annotations {
 		if entry := newAnnotationEntry(annotation); !o.pendingAnnotations.has(entry) {
 			entries = append(entries, entry)
 		}
 	}
-	if !withWaiting || len(o.pendingAnnotations.entries) == 0 {
-		return entries
-	}
+	own := len(entries)
 	for _, entry := range o.pendingAnnotations.entries {
-		entries = append(entries, entry)
+		switch {
+		case entry.expired(appends.now):
+			appends.refused = append(appends.refused, entry)
+		case withWaiting:
+			entries = append(entries, entry)
+		}
 	}
-	sort.SliceStable(entries, func(i, j int) bool { return annotationBefore(entries[i].hit, entries[j].hit) })
+	if len(entries) > own {
+		sort.SliceStable(entries, func(i, j int) bool { return annotationBefore(entries[i].hit, entries[j].hit) })
+	}
 	return entries
 }
 
@@ -138,6 +149,11 @@ func (o *Orchestrator) settleAnnotations(
 	responses []*AppendHitsToProtoSessionResponse,
 ) {
 	attached, late, dropped := int64(0), int64(0), int64(0)
+	// First, so that expired annotations make room for new ones.
+	for _, entry := range appends.refused {
+		dropped++
+		o.pendingAnnotations.remove(entry)
+	}
 	for i, response := range responses {
 		for j, entry := range appends.entries[i] {
 			waited := o.pendingAnnotations.has(entry)
@@ -155,10 +171,6 @@ func (o *Orchestrator) settleAnnotations(
 				o.pendingAnnotations.remove(entry)
 			}
 		}
-	}
-	for _, entry := range appends.refused {
-		dropped++
-		o.pendingAnnotations.remove(entry)
 	}
 	annotationsAttachedCounter.Add(ctx, attached)
 	annotationsAttachedLateCounter.Add(ctx, late)
@@ -252,13 +264,16 @@ func (o *Orchestrator) annotationLookups(
 	return candidates, requests, nil
 }
 
-// keepWaiting tells if an annotation whose lookup failed is a waiting one, which stays so.
+// keepWaiting tells if an annotation whose lookup failed is a waiting one, which stays so. Only the
+// first of consecutive failures is logged: many annotations can wait, and each batch retries them.
 func (o *Orchestrator) keepWaiting(entry *annotationEntry, err error) bool {
 	if !o.pendingAnnotations.has(entry) {
 		return false
 	}
+	if !entry.lookupFailed {
+		logrus.WithError(err).Warnf("could not look up the session of waiting annotation %s", entry.hit.ID)
+	}
 	entry.lookupFailed = true
-	logrus.WithError(err).Warnf("could not look up the session of waiting annotation %s", entry.hit.ID)
 	return true
 }
 

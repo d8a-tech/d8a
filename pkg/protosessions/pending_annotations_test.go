@@ -84,7 +84,9 @@ func TestPendingAnnotationsAreLimited(t *testing.T) {
 			// then: removing one makes room again, and all of it is given back in the end
 			pending.remove(pendingTestEntry("a0", 0))
 			assert.True(t, pending.add(pendingTestEntry("another", tc.bodyBytes), pendingTestTime))
-			assert.Equal(t, int64(tc.want), pending.expire(pendingTestTime.Add(pendingAnnotationWait+1)))
+			for _, entry := range pending.entries {
+				pending.remove(entry)
+			}
 			assert.Equal(t, 0, pending.bytes)
 		})
 	}
@@ -101,5 +103,5 @@ func TestARepeatedPendingAnnotationKeepsItsAge(t *testing.T) {
 	require.True(t, pending.add(repeated, repeated.receivedAt))
 
 	// then
-	assert.Equal(t, int64(1), pending.expire(pendingTestTime.Add(pendingAnnotationWait+1)))
+	assert.True(t, pending.entries["a"].expired(pendingTestTime.Add(pendingAnnotationWait+1)))
 }
