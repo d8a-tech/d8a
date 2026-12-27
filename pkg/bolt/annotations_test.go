@@ -166,8 +166,15 @@ func TestAttachingAnnotationsRefusesSessionsThatAreNotOpen(t *testing.T) {
 		prepare   func(f *annotationFixture)
 		session   hits.ClientID
 		nowBucket int64
+		missing   bool
 	}{
-		{name: "no such session", prepare: func(*annotationFixture) {}, session: "missing", nowBucket: 5},
+		{
+			name:      "no such session",
+			prepare:   func(*annotationFixture) {},
+			session:   "missing",
+			nowBucket: 5,
+			missing:   true,
+		},
 		{
 			name:      "logically expired but not cleaned up",
 			prepare:   func(f *annotationFixture) { f.openSession(sessionID, 10) },
@@ -182,10 +189,18 @@ func TestAttachingAnnotationsRefusesSessionsThatAreNotOpen(t *testing.T) {
 			tc.prepare(f)
 
 			// when
-			attached := f.attach(tc.session, tc.nowBucket, []int64{tc.nowBucket}, annotation("a1"))
+			responses, _, _ := f.backend.HandleBatch(context.Background(),
+				[]*protosessions.AppendHitsToProtoSessionRequest{{
+					ProtoSessionID: tc.session,
+					Annotations: []*protosessions.AnnotationToAttach{
+						{Hit: annotation("a1"), RequireOpenAfterBucket: tc.nowBucket},
+					},
+				}}, nil, nil)
 
-			// then
-			assert.Equal(t, []bool{false}, attached)
+			// then: only a session that does not exist may still open
+			require.NoError(t, responses[0].Err)
+			assert.Equal(t, []bool{false}, responses[0].Attached)
+			assert.Equal(t, tc.missing, responses[0].ProtoSessionMissing)
 			assert.Empty(t, f.snapshotAnnotations(tc.session))
 		})
 	}
@@ -478,7 +493,7 @@ func TestAttachingAnnotationsDropsHitsWithoutAUsableID(t *testing.T) {
 
 	// when
 	attached := f.attach(sessionID, 5, []int64{6, 6, 6},
-		annotation(""), annotation(strings.Repeat("i", maxAnnotationIDBytes+1)), annotation("ok"))
+		annotation(""), annotation(strings.Repeat("i", protosessions.MaxAnnotationIDBytes+1)), annotation("ok"))
 
 	// then
 	assert.Equal(t, []bool{false, false, true}, attached)

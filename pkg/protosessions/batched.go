@@ -108,7 +108,16 @@ const (
 	AnnotationByteCeiling = 4 * 1024 * 1024
 	// annotationBytesPerSlot is the byte budget of one count slot: the floors' ratio.
 	annotationBytesPerSlot = AnnotationByteFloor / AnnotationCountFloor
+
+	// MaxAnnotationIDBytes is the longest hit ID an annotation can have (see ValidAnnotationID).
+	MaxAnnotationIDBytes = 128
 )
+
+// ValidAnnotationID tells if an annotation with this hit ID can be attached. IDs are storage keys,
+// so they can't be empty or oversized.
+func ValidAnnotationID(id string) bool {
+	return id != "" && len(id) <= MaxAnnotationIDBytes
+}
 
 // AnnotationLimits returns how many annotations, and how many encoded bytes of them, a
 // proto-session with the given number of distinct ordinary hits may hold. The budget grows with
@@ -128,7 +137,9 @@ func AnnotationLimits(ordinaryHits uint64) (count, bytes int) {
 // it is still open: the proto-session exists and its closing bucket is after
 // RequireOpenAfterBucket (the later of the timing wheel's current bucket and the annotation's
 // own event bucket), within the proto-session's annotation budget (AnnotationLimits). Attaching
-// never creates the proto-session, moves its closing bucket or registers identifiers.
+// never creates the proto-session, moves its closing bucket or registers identifiers. When there
+// is no proto-session (AppendHitsToProtoSessionResponse.ProtoSessionMissing), the orchestrator
+// tries again for a moment, as ordinary hits open proto-sessions.
 //
 // The closer gets the annotations in the closing bucket snapshot
 // (GetAllProtosessionsForBucketResponse.Annotations); one attached after that snapshot is not
@@ -163,6 +174,9 @@ func NewAppendHitsToProtoSessionRequest(
 type AppendHitsToProtoSessionResponse struct {
 	Err      error
 	Attached []bool
+	// ProtoSessionMissing tells that no annotation was attached because the proto-session doesn't
+	// exist, so they could be attached if it opens later. After any other refusal they can't.
+	ProtoSessionMissing bool
 	// DroppedHits are the request's hits that can never be stored (they fail to encode). They are
 	// not an error: the other hits were stored.
 	DroppedHits []*hits.Hit

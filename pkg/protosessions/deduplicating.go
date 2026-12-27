@@ -117,7 +117,9 @@ func appendResponseFor(
 	if response.Attached != nil {
 		copy(attached, response.Attached[position.annotationStart:position.annotationStart+position.annotationCount])
 	}
-	return &AppendHitsToProtoSessionResponse{Err: response.Err, Attached: attached}
+	return &AppendHitsToProtoSessionResponse{
+		Err: response.Err, Attached: attached, ProtoSessionMissing: response.ProtoSessionMissing,
+	}
 }
 
 func deduplicateGetRequests(
