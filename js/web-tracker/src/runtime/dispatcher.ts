@@ -283,11 +283,15 @@ export function createDispatcher({
     ensureTimer();
   }
 
-  // One-shot: the first successful ordinary send releases the held annotations.
-  function releaseHeldAnnotations() {
+  // One-shot: the first successful ordinary send releases the held annotations. They go out at
+  // once, because a visitor may leave before another flush interval passes. Ordinary events wait
+  // for their timer. Annotations not started yet stay queued, so an exit flush still sends them.
+  async function releaseHeldAnnotations(useBeacon: boolean) {
     if (ordinarySent) return;
     ordinarySent = true;
-    if (queue.length > 0) ensureTimer();
+    for (let i = queue.findIndex(isAnnotation); i >= 0; i = queue.findIndex(isAnnotation)) {
+      await sendBatch(queue.splice(i, 1), { useBeacon });
+    }
   }
 
   // The next batch. Until an ordinary send succeeded, ordinary events are taken first, in order;
@@ -333,14 +337,25 @@ export function createDispatcher({
     }
     if (queue.length === 0) return { sent: 0 };
 
-    const propertyIds = getPropertyIds(getState);
-    const primaryId = propertyIds[0] || "";
-    const cfgPrimary = primaryId ? getPropertyConfig(getState, primaryId) : {};
-    const maxBatchSize = Number(cfgPrimary?.max_batch_size ?? 25);
-    const batch = takeBatch(maxBatchSize);
+    const batch = takeBatch(Number(getPrimaryConfig()?.max_batch_size ?? 25));
     // Only held annotations are queued: the next ordinary event arms the timer again.
     if (batch.length === 0) return { sent: 0 };
 
+    const sent = await sendBatch(batch, { useBeacon, concurrent });
+
+    // If there are more events pending, schedule another flush.
+    if (queue.length > 0) ensureTimer();
+    return { sent };
+  }
+
+  // Sends the events and resolves to the number of requests, once all have finished.
+  async function sendBatch(
+    batch: QueuedEvent[],
+    { useBeacon, concurrent = false }: { useBeacon: boolean; concurrent?: boolean },
+  ) {
+    const propertyIds = getPropertyIds(getState);
+    const primaryId = propertyIds[0] || "";
+    const cfgPrimary = primaryId ? getPropertyConfig(getState, primaryId) : {};
     const sessionTimeoutMsRaw = cfgPrimary["session_timeout_ms"];
     const sessionTimeoutMs =
       typeof sessionTimeoutMsRaw === "number" ? sessionTimeoutMsRaw : 30 * 60 * 1000;
@@ -448,7 +463,7 @@ export function createDispatcher({
         annotation
           ? send
           : send.then((result) => {
-              if (transportSucceeded(result)) releaseHeldAnnotations();
+              if (transportSucceeded(result)) void releaseHeldAnnotations(useBeacon);
               return result;
             });
       const sendPromises: Array<Promise<unknown>> = [];
@@ -658,10 +673,7 @@ export function createDispatcher({
       else if (sendPromises.length > 0) await Promise.all(sendPromises);
     }
     if (pending.length > 0) await Promise.all(pending);
-
-    // If there are more events pending, schedule another flush.
-    if (queue.length > 0) ensureTimer();
-    return { sent };
+    return sent;
   }
 
   function flushNow({
