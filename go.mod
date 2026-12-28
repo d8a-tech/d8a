@@ -11,7 +11,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.1
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.1
-	github.com/d8a-tech/dd2/v2 v2.0.202612221342
+	github.com/d8a-tech/dd2/v2 v2.0.202612280603
 	github.com/dgraph-io/ristretto/v2 v2.4.2
 	github.com/expr-lang/expr v1.18.2
 	github.com/fasthttp/router v1.5.4
