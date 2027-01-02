@@ -98,6 +98,8 @@ func TestFWAConverter_Convert(t *testing.T) {
 		{name: "code is normalized for the reverse rate", base: " pln ", quote: "usd", expected: 2.5},
 		{name: "unknown currency", base: "XXX", quote: "USD", expectedErr: ErrUnavailable},
 		{name: "zero reverse rate", base: "BAD", quote: "USD", expectedErr: ErrUnavailable},
+		{name: "zero direct rate", base: "GBP", quote: "ZERO", expectedErr: ErrUnavailable},
+		{name: "negative direct rate", base: "GBP", quote: "NEG", expectedErr: ErrUnavailable},
 		{name: "no table for either currency", base: "PLN", quote: "SEK", expectedErr: ErrUnavailable},
 	}
 
@@ -109,7 +111,7 @@ func TestFWAConverter_Convert(t *testing.T) {
 				Rates: map[string]map[string]float64{
 					"usd": {"eur": 0.8, "pln": 4, "sek": 10, "bad": 0},
 					"eur": {"usd": 1.1},
-					"gbp": {"eur": 0.5},
+					"gbp": {"eur": 0.5, "zero": 0, "neg": -1.1},
 				},
 			}))
 			converter, err := NewFWAConverter(nil, WithStore(store), WithInterval(IntervalNever))

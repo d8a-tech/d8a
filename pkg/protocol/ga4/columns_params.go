@@ -219,10 +219,12 @@ var eventCurrencyColumn = columns.NewSimpleEventColumn(
 	func(event *schema.Event) (any, schema.D8AColumnWriteError) {
 		params := event.BoundHit.MustParsedRequest().QueryParams
 		// gtag and the web tracker send the currency as "cu", not as an event parameter
-		if code := params.Get("cu"); code != "" {
-			return code, nil
+		for _, param := range []string{"cu", "ep.currency"} {
+			if code := params.Get(param); strings.TrimSpace(code) != "" {
+				return code, nil
+			}
 		}
-		return params.Get("ep.currency"), nil
+		return "", nil
 	},
 	columns.WithEventColumnRequired(false),
 	columns.WithEventColumnCast(

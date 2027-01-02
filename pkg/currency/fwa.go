@@ -186,7 +186,7 @@ func (c *FWAConverter) Convert(isoBaseCurrency, isoQuoteCurrency string, amount 
 		return 0, ErrUnavailable
 	}
 
-	if rate, ok := state.rates[base][quote]; ok {
+	if rate := state.rates[base][quote]; rate > 0 {
 		return amount * rate, nil
 	}
 	// Only a few currencies have a table of their own, but each table quotes nearly all others.
