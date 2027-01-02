@@ -118,19 +118,20 @@ const (
 
 // Server holds all server-related dependencies and configuration
 type Server struct {
-	protocols          []protocol.Protocol
-	storage            Storage
-	rawLogStorage      RawLogStorage
-	hitProcessingRules HitProcessingRule
-	validationRules    HitValidatingRule
-	host               string
-	port               int
-	proxyTrust         ProxyTrust
-	readTimeout        time.Duration
-	writeTimeout       time.Duration
-	maxConcurrency     int
-	maxHitsPerRequest  int
-	maxRequestBody     int
+	protocols              []protocol.Protocol
+	storage                Storage
+	rawLogStorage          RawLogStorage
+	hitProcessingRules     HitProcessingRule
+	hitBatchProcessingRule HitBatchProcessingRule
+	validationRules        HitValidatingRule
+	host                   string
+	port                   int
+	proxyTrust             ProxyTrust
+	readTimeout            time.Duration
+	writeTimeout           time.Duration
+	maxConcurrency         int
+	maxHitsPerRequest      int
+	maxRequestBody         int
 }
 
 func WithHost(host string) ServerOption {
@@ -187,6 +188,13 @@ func WithMaxRequestBodyBytes(n int) ServerOption {
 
 type ServerOption func(*Server)
 
+// WithHitBatchProcessingRule sets the batch hook run after all per-hit processing.
+func WithHitBatchProcessingRule(rule HitBatchProcessingRule) ServerOption {
+	return func(s *Server) {
+		s.hitBatchProcessingRule = rule
+	}
+}
+
 // NewServer creates a new Server instance with the provided dependencies
 func NewServer(
 	storage Storage,
@@ -201,15 +209,18 @@ func NewServer(
 		storage:            storage,
 		rawLogStorage:      rawLogStorage,
 		hitProcessingRules: NoopHitProcessingRule,
-		validationRules:    validationRules,
-		host:               "0.0.0.0",
-		port:               port,
-		proxyTrust:         noProxyTrust{},
-		readTimeout:        defaultReadTimeout,
-		writeTimeout:       defaultWriteTimeout,
-		maxConcurrency:     defaultMaxConcurrency,
-		maxHitsPerRequest:  DefaultMaxHitsPerRequest,
-		maxRequestBody:     DefaultMaxRequestBodyBytes,
+		hitBatchProcessingRule: func(_ protocol.Protocol, _ *hits.ParsedRequest, batch []*hits.Hit) ([]*hits.Hit, bool, error) {
+			return batch, false, nil
+		},
+		validationRules:   validationRules,
+		host:              "0.0.0.0",
+		port:              port,
+		proxyTrust:        noProxyTrust{},
+		readTimeout:       defaultReadTimeout,
+		writeTimeout:      defaultWriteTimeout,
+		maxConcurrency:    defaultMaxConcurrency,
+		maxHitsPerRequest: DefaultMaxHitsPerRequest,
+		maxRequestBody:    DefaultMaxRequestBodyBytes,
 	}
 
 	for _, opt := range opts {
@@ -255,6 +266,10 @@ func (s *Server) handleRequest(
 			metric.WithAttributes(
 				attribute.String("tracking_library", extractTrackingLibrary(hit.Request.QueryParams)),
 			))
+	}
+	if len(hits) == 0 {
+		ctx.SetStatusCode(fasthttp.StatusNoContent)
+		return
 	}
 	err = s.storage.Push(hits)
 	if err != nil {
@@ -319,21 +334,27 @@ func (s *Server) createHits(ctx *fasthttp.RequestCtx, p protocol.Protocol) ([]*h
 		if err := s.hitProcessingRules.Process(p, hit); err != nil {
 			return nil, err
 		}
+	}
+	inputCount := len(hits)
+	hits, normalized, err := s.hitBatchProcessingRule(p, request, hits)
+	if err != nil {
+		return nil, errors.New("batch processing failed")
+	}
+	if inputCount > 0 && len(hits) == 0 {
+		return hits, nil
+	}
+	for _, hit := range hits {
+		if hit.Request == nil {
+			return nil, errors.New("missing parsed request")
+		}
 		if err := s.validationRules.Validate(p, hit); err != nil {
+			if normalized {
+				return nil, errors.New("transformed hit validation failed")
+			}
 			return nil, err
 		}
 	}
-
-	rawLogRequest := request
-	if len(hits) > 0 {
-		// Hits of batches carry an empty body; the raw log keeps the original one.
-		rawLogRequest = hits[0].Request.Clone()
-		rawLogRequest.Body = request.Body
-	}
-
-	if err := s.rawLogStorage.Store(rawLogRequest); err != nil {
-		logrus.Errorf("failed to store raw log: %v", err)
-	}
+	s.storeRawLogs(request, hits, normalized)
 
 	return hits, nil
 }

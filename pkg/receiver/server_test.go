@@ -79,6 +79,10 @@ func (m *mockProtocol) Hits(_ *fasthttp.RequestCtx, request *hits.ParsedRequest)
 	}
 }
 
+func (m *mockProtocol) RequestParams() protocol.RequestParams {
+	return protocol.RequestParams{}
+}
+
 func (m *mockProtocol) Columns() schema.Columns {
 	return m.columns
 }
