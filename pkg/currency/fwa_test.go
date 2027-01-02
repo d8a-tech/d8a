@@ -83,6 +83,50 @@ func TestFWAConverter_ConvertReturnsUnavailableWithoutSnapshot(t *testing.T) {
 	assert.False(t, converter.HasSnapshot())
 }
 
+func TestFWAConverter_Convert(t *testing.T) {
+	testCases := []struct {
+		name        string
+		base        string
+		quote       string
+		expected    float64
+		expectedErr error
+	}{
+		{name: "direct rate", base: "EUR", quote: "USD", expected: 11},
+		{name: "direct rate wins over the reverse one", base: "USD", quote: "EUR", expected: 8},
+		{name: "reverse rate without a table for the base", base: "PLN", quote: "USD", expected: 2.5},
+		{name: "reverse rate when the base table lacks the quote", base: "EUR", quote: "GBP", expected: 20},
+		{name: "code is normalized for the reverse rate", base: " pln ", quote: "usd", expected: 2.5},
+		{name: "unknown currency", base: "XXX", quote: "USD", expectedErr: ErrUnavailable},
+		{name: "zero reverse rate", base: "BAD", quote: "USD", expectedErr: ErrUnavailable},
+		{name: "zero direct rate", base: "GBP", quote: "ZERO", expectedErr: ErrUnavailable},
+		{name: "negative direct rate", base: "GBP", quote: "NEG", expectedErr: ErrUnavailable},
+		{name: "no table for either currency", base: "PLN", quote: "SEK", expectedErr: ErrUnavailable},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// given
+			store := NewFileStore(t.TempDir())
+			require.NoError(t, store.Append(&Snapshot{
+				Rates: map[string]map[string]float64{
+					"usd": {"eur": 0.8, "pln": 4, "sek": 10, "bad": 0},
+					"eur": {"usd": 1.1},
+					"gbp": {"eur": 0.5, "zero": 0, "neg": -1.1},
+				},
+			}))
+			converter, err := NewFWAConverter(nil, WithStore(store), WithInterval(IntervalNever))
+			require.NoError(t, err)
+
+			// when
+			value, err := converter.Convert(tc.base, tc.quote, 10)
+
+			// then
+			assert.ErrorIs(t, err, tc.expectedErr)
+			assert.InDelta(t, tc.expected, value, 1e-9)
+		})
+	}
+}
+
 func TestFWAConverter_RunRefreshesAndPersistsSnapshot(t *testing.T) {
 	// given
 	dir := t.TempDir()

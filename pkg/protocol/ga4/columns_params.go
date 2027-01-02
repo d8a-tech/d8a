@@ -213,10 +213,19 @@ var eventCouponColumn = columns.FromQueryParamEventColumn(
 )
 
 // https://developers.google.com/analytics/devguides/collection/ga4/reference/events?client_type=gtag#add_payment_info
-var eventCurrencyColumn = columns.FromQueryParamEventColumn(
+var eventCurrencyColumn = columns.NewSimpleEventColumn(
 	ProtocolInterfaces.EventParamCurrency.ID,
 	ProtocolInterfaces.EventParamCurrency.Field,
-	"ep.currency",
+	func(event *schema.Event) (any, schema.D8AColumnWriteError) {
+		params := event.BoundHit.MustParsedRequest().QueryParams
+		// gtag and the web tracker send the currency as "cu", not as an event parameter
+		for _, param := range []string{"cu", "ep.currency"} {
+			if code := params.Get(param); strings.TrimSpace(code) != "" {
+				return code, nil
+			}
+		}
+		return "", nil
+	},
 	columns.WithEventColumnRequired(false),
 	columns.WithEventColumnCast(
 		columns.StrNilIfErrorOrEmpty(columns.CastToString(ProtocolInterfaces.EventParamCurrency.ID)),

@@ -829,6 +829,14 @@ func TestEventColumns(t *testing.T) {
 			description: "Empty coupon should be nil",
 		},
 		{
+			name:        "EventCurrency_Gtag",
+			param:       "cu",
+			value:       "EUR",
+			expected:    "EUR",
+			fieldName:   "params_currency",
+			description: "Currency as sent by gtag and the web tracker",
+		},
+		{
 			name:        "EventCurrency_Valid",
 			param:       "ep.currency",
 			value:       "USD",
@@ -2344,6 +2352,136 @@ func TestCurrencyColumnsWriteNullWhenRatesUnavailable(t *testing.T) {
 		columntests.EnsureQueryParam(0, "epn.shipping", "3.00"),
 		columntests.EnsureQueryParam(0, "epn.tax", "2.00"),
 	)
+}
+
+func TestCurrencyParam(t *testing.T) {
+	testCases := []struct {
+		name             string
+		params           map[string]string
+		expectedCurrency any
+		expectedUSD      any
+	}{
+		{
+			name:             "gtag parameter",
+			params:           map[string]string{"cu": "EUR"},
+			expectedCurrency: "EUR",
+			expectedUSD:      float64(20),
+		},
+		{
+			name:             "event parameter",
+			params:           map[string]string{"ep.currency": "EUR"},
+			expectedCurrency: "EUR",
+			expectedUSD:      float64(20),
+		},
+		{
+			name:             "gtag parameter wins",
+			params:           map[string]string{"cu": "EUR", "ep.currency": "USD"},
+			expectedCurrency: "EUR",
+			expectedUSD:      float64(20),
+		},
+		{
+			name:             "empty gtag parameter falls back",
+			params:           map[string]string{"cu": "", "ep.currency": "EUR"},
+			expectedCurrency: "EUR",
+			expectedUSD:      float64(20),
+		},
+		{
+			name: "no currency",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// given
+			config := []columntests.CaseConfigFunc{
+				columntests.EnsureEventName(0, "purchase"),
+				columntests.EnsureQueryParam(0, "pr1", "idSKU1~pr5~qt2"),
+			}
+			for param, value := range tc.params {
+				config = append(config, columntests.EnsureQueryParam(0, param, value))
+			}
+
+			// when
+			columntests.ColumnTestCase(
+				t,
+				columntests.TestHits{columntests.TestHitOne()},
+				func(t *testing.T, closeErr error, whd *warehouse.MockWarehouseDriver) {
+					// then
+					require.NoError(t, closeErr)
+					record := whd.WriteCalls[0].Records[0]
+					assert.Equal(t, tc.expectedCurrency, record["params_currency"])
+					assert.Equal(t, float64(10), record["ecommerce_purchase_revenue"])
+					assert.Equal(t, tc.expectedUSD, record["ecommerce_purchase_revenue_in_usd"])
+				},
+				NewGA4Protocol(currency.NewDummyConverter(2), properties.NewTestSettingRegistry()),
+				config...,
+			)
+		})
+	}
+}
+
+// A blank currency is an error for the real converter, which would drop the whole event.
+func TestBlankCurrencyKeepsEvent(t *testing.T) {
+	testCases := []struct {
+		name             string
+		params           map[string]string
+		expectedCurrency any
+		expectedUSD      any
+	}{
+		{
+			name:   "blank gtag parameter",
+			params: map[string]string{"cu": "  "},
+		},
+		{
+			name:   "blank event parameter",
+			params: map[string]string{"ep.currency": "  "},
+		},
+		{
+			name:             "blank gtag parameter falls back",
+			params:           map[string]string{"cu": "  ", "ep.currency": "EUR"},
+			expectedCurrency: "EUR",
+			expectedUSD:      float64(20),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// given
+			store := currency.NewFileStore(t.TempDir())
+			require.NoError(t, store.Append(&currency.Snapshot{
+				Rates: map[string]map[string]float64{"eur": {"usd": 2}},
+			}))
+			converter, err := currency.NewFWAConverter(
+				nil, currency.WithStore(store), currency.WithInterval(currency.IntervalNever),
+			)
+			require.NoError(t, err)
+			config := []columntests.CaseConfigFunc{
+				columntests.EnsureEventName(0, "purchase"),
+				columntests.EnsureQueryParam(0, "pr1", "idSKU1~pr5~qt2"),
+			}
+			for param, value := range tc.params {
+				config = append(config, columntests.EnsureQueryParam(0, param, value))
+			}
+
+			// when
+			columntests.ColumnTestCase(
+				t,
+				columntests.TestHits{columntests.TestHitOne()},
+				func(t *testing.T, closeErr error, whd *warehouse.MockWarehouseDriver) {
+					// then
+					require.NoError(t, closeErr)
+					require.NotEmpty(t, whd.WriteCalls)
+					require.Len(t, whd.WriteCalls[0].Records, 1)
+					record := whd.WriteCalls[0].Records[0]
+					assert.Equal(t, tc.expectedCurrency, record["params_currency"])
+					assert.Equal(t, float64(10), record["ecommerce_purchase_revenue"])
+					assert.Equal(t, tc.expectedUSD, record["ecommerce_purchase_revenue_in_usd"])
+				},
+				NewGA4Protocol(converter, properties.NewTestSettingRegistry()),
+				config...,
+			)
+		})
+	}
 }
 
 type unavailableCurrencyConverter struct{}

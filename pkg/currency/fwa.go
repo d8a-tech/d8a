@@ -186,16 +186,15 @@ func (c *FWAConverter) Convert(isoBaseCurrency, isoQuoteCurrency string, amount 
 		return 0, ErrUnavailable
 	}
 
-	quotes, ok := state.rates[base]
-	if !ok {
-		return 0, ErrUnavailable
+	if rate := state.rates[base][quote]; rate > 0 {
+		return amount * rate, nil
 	}
-	rate, ok := quotes[quote]
-	if !ok {
-		return 0, ErrUnavailable
+	// Only a few currencies have a table of their own, but each table quotes nearly all others.
+	if reverse := state.rates[quote][base]; reverse > 0 {
+		return amount / reverse, nil
 	}
 
-	return amount * rate, nil
+	return 0, ErrUnavailable
 }
 
 // Run starts the background refresh loop.
